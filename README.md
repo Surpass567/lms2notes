@@ -97,12 +97,22 @@ lms2notes --course 33644 list
 lms2notes --course 33644 all --only 1,2,3 --out notes
 ```
 
-产出：
+产出（默认 `--layout flat`）：
 
 ```
 notes/20261101_1910_PPT对照.md   ← 每页 PPT + 那段讲解（复习主力）
 notes/20261101_1910_逐句讲稿.md  ← 纯逐句讲稿（带时间戳）
-notes/manifest.json             ← 本批次的元数据
+notes/manifest.json             ← 本批次元数据（按讲次合并，不覆盖）
+```
+
+推荐用 `--layout course`，自动按「课程 / 第 NN 讲」归档并生成索引：
+
+```
+notes/
+└── 生物信息学/
+    ├── INDEX.md                       ← 讲次 / 幻灯片数 / 句数 / 链接
+    ├── 第01讲_20260916_1940/…
+    └── 第02讲_20260916_2040/…
 ```
 
 ### 常用命令
@@ -130,6 +140,11 @@ notes/manifest.json             ← 本批次的元数据
 | `--device` | `auto` | 转写设备：`auto/cpu/cuda/mps`（有 GPU 可快数倍） |
 | `--export-slides` | 关 | 额外把每页幻灯片导出成图片到 `<out>/slides/` |
 | `--no-refine` | 关（即默认开） | 关闭翻页边界局部细扫，换取速度 |
+| `--layout` | `flat` | 输出组织：`flat` 全平铺／`lesson` 每讲一目录／`course` 课程/讲次 两级 + 自动 `INDEX.md` |
+| `--course-name` | 课程 ID | `course` 布局下的课程目录名 |
+| `--min-stable-frames` | `2` | 去抖：新画面只闪 1 帧就回到原画面时丢弃（2 = 需停留 ≥2 帧） |
+| `--crop-hash` | 关 | 去重前裁掉上下水印区域（更敏感；实测页数偏多，默认关闭） |
+| `--no-verify-tracks` | 关（即默认校验） | 跳过“抽帧确认这条轨真是 PPT 画面” |
 
 ## 图形界面
 
