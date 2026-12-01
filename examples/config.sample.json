@@ -1,0 +1,10 @@
+{
+  "_说明": "复制到 ~/.lms2notes/config.json 可覆盖默认参数；不需要的键可以删掉",
+  "course_id": 0,
+  "chunk_seconds": 300,
+  "frame_interval": 5.0,
+  "dup_threshold": 6,
+  "frame_scale": 1600,
+  "ocr_min_confidence": 0.5,
+  "keep_frames": false
+}

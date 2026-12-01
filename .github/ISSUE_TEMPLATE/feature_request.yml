@@ -1,0 +1,30 @@
+name: 功能建议
+description: 想加一个功能或接入别的平台
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你的场景/痛点
+      description: 先说清"卡在哪"，再说"想要什么"
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的做法
+  - type: dropdown
+    id: area
+    attributes:
+      label: 相关模块
+      options:
+        - 下载 / 登录态
+        - 语音转写
+        - PPT 识别
+        - PPT 对照 / 输出格式
+        - 图形界面
+        - 其它平台适配
+        - 文档
+    validations:
+      required: true
