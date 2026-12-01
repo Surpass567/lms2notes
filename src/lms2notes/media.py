@@ -119,14 +119,24 @@ def _hash_distance(a, b) -> int:
     return sum(1 for x, y in zip(a, b) if x != y)
 
 
-def _stable(hashes: Sequence[object], start: int, min_stable: int, threshold: int) -> bool:
-    """从 start 起连续 min_stable 帧是否几乎不变（滤掉鼠标/动画等瞬态）。"""
-    if min_stable <= 1:
-        return True
-    end = min(len(hashes), start + min_stable)
-    return all(
-        _hash_distance(hashes[start], hashes[j]) < threshold
-        for j in range(start + 1, end)
+def _reverts(
+    hashes: Sequence[object],
+    start: int,
+    prev_page: object,
+    threshold: int,
+    window: int,
+) -> bool:
+    """start 之后紧邻的 ``window`` 帧内是否立刻回到 prev_page。
+
+    ``window = min_stable - 1``：默认 min_stable=2 时只看**紧接的下一帧**。
+    即只把 ``A → B → A``（B 只闪一帧）当抖动；
+    ``A → B → B → A`` 这种"短暂但确实停留过"的页面仍会被保留。
+    """
+    if window <= 0:
+        return False
+    end = min(len(hashes), start + 1 + window)
+    return any(
+        _hash_distance(hashes[j], prev_page) < threshold for j in range(start + 1, end)
     )
 
 
@@ -135,17 +145,24 @@ def select_keyframes(
     threshold: int = 6,
     min_stable: int = 2,
 ) -> List[int]:
-    """从帧哈希序列里挑出「翻页点」：差异够大 **且** 画面随后稳住 N 帧。
+    """从帧哈希序列里挑出「翻页点」。
 
-    只比"与上一页的差异"会把鼠标移动、动画、水印闪烁都当成新页；
-    加上"稳定 N 帧"后，只有真正停留的新画面才会被采纳。
+    判据 = 与当前页差异够大，**且不是只闪一帧的抖动**。
+
+    * 只比「差异够大」会把鼠标移动、动画、水印闪烁都当成新页；
+    * 但如果要求「必须稳定 N 帧」，又会误删**快速翻过的真实页面**
+      （5 秒抽帧间隔下 = 停留不足 10 秒的页）。
+
+    所以这里只剔除 ``A → B → A``（B 只出现一帧就回到原画面）的抖动；
+    ``A → B → B → A`` 与 ``A → B → C`` 都保留——老师确实翻到了那一页。
     """
     keep: List[int] = []
     prev_page = None
+    window = max(0, int(min_stable) - 1)
     for i, h in enumerate(hashes):
         if prev_page is not None and _hash_distance(h, prev_page) < threshold:
             continue
-        if not _stable(hashes, i, min_stable, threshold):
+        if prev_page is not None and _reverts(hashes, i, prev_page, threshold, window):
             continue
         keep.append(i)
         prev_page = h

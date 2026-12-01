@@ -104,7 +104,7 @@ class Settings:
     device: str = "auto"  # auto | cpu | cuda | mps
     refine_boundaries: bool = True  # 翻页边界做局部细扫
     export_slides: bool = False  # 把每页幻灯片导出为图片
-    crop_hash: bool = True  # 感知哈希前裁掉固定水印区域
+    crop_hash: bool = False  # 感知哈希前裁掉固定水印区域（实测会让页数偏多，默认关）
     layout: str = "flat"  # flat | lesson | course
     course_name: str = ""  # 分层布局时用作课程目录名（默认用课程 ID）
     min_stable_frames: int = 2  # 去重要求画面连续稳定 N 帧才算「新一页」

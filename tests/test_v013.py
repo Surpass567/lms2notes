@@ -94,32 +94,35 @@ def _bits(*ones) -> list:
     return base
 
 
-def test_select_keyframes_ignores_transient_flicker() -> None:
+def test_select_keyframes_drops_flicker() -> None:
+    """A → B(1 帧) → A 是抖动（鼠标/动画），应丢弃。"""
     from lms2notes.media import select_keyframes
 
     page1 = _bits(1, 2, 3)
-    page2 = _bits(20, 21, 22)
-    hashes = [
-        page1, page1,                       # 0,1 稳定第一页
-        _bits(1, 2, 3, 9),                  # 2 鼠标/动画瞬态（只差 1 bit）
-        page1,                              # 3 回到第一页
-        page2, page2, page2,                # 4,5,6 稳定第二页
-    ]
-    # 阈值 6：瞬态只差 1 bit，本就不该触发
-    assert select_keyframes(hashes, threshold=6, min_stable=2) == [0, 4]
+    flicker = _bits(20, 21, 22)
+    hashes = [page1, page1, flicker, page1, page1]
+    assert select_keyframes(hashes, threshold=6, min_stable=2) == [0]
 
 
-def test_select_keyframes_requires_stability() -> None:
+def test_select_keyframes_keeps_brief_real_page() -> None:
+    """A → B(1 帧) → C：B 是快速翻过的真实页，必须保留。"""
     from lms2notes.media import select_keyframes
 
     page1 = _bits(1, 2, 3)
-    page2 = _bits(20, 21, 22)
+    brief = _bits(20, 21, 22)
     page3 = _bits(30, 31, 5)
-    # 第 3 帧本来就是新页，但只持续 1 帧就跳走 → 不算稳定页
-    hashes = [page1, page1, page2, page2, page3, page1, page1]
-    keep = select_keyframes(hashes, threshold=6, min_stable=2)
-    # 2=第二页（稳定 2 帧）；4=第三页只停 1 帧→丢弃；5=回到第一页，允许（老师翻回去很常见）
-    assert keep == [0, 2, 5]
+    hashes = [page1, page1, brief, page3, page3]
+    assert select_keyframes(hashes, threshold=6, min_stable=2) == [0, 2, 3]
+
+
+def test_select_keyframes_keeps_revisit() -> None:
+    """老师翻回上一页：允许记为新页（新的一段讲解）。"""
+    from lms2notes.media import select_keyframes
+
+    page1 = _bits(1, 2, 3)
+    page2 = _bits(20, 21, 22)
+    hashes = [page1, page1, page2, page2, page1, page1]
+    assert select_keyframes(hashes, threshold=6, min_stable=2) == [0, 2, 4]
 
 
 def test_select_keyframes_first_frame_always_kept() -> None:

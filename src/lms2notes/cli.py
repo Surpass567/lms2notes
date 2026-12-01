@@ -66,6 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--course-name", help="course 布局下用作课程目录名（默认用课程 ID）")
     p.add_argument("--min-stable-frames", type=int, help="去重要求画面稳定 N 帧才算新页（默认 2）")
     p.add_argument("--no-verify-tracks", action="store_true", help="跳过「抽帧校验是否 PPT 画面」")
+    p.add_argument("--crop-hash", action="store_true", help="去重前裁掉上下水印区域（更敏感，实测页数会偏多）")
     sub = p.add_subparsers(dest="command", required=True)
 
     # login
@@ -157,6 +158,7 @@ def make_settings(args: argparse.Namespace) -> Settings:
         "layout": str(getattr(args, "layout", "flat") or "flat"),
         "course_name": str(getattr(args, "course_name", "") or ""),
         "verify_tracks": not bool(getattr(args, "no_verify_tracks", False)),
+        "crop_hash": bool(getattr(args, "crop_hash", False)),
     }
     for key, attr in (("chunk_seconds", "chunk_seconds"), ("frame_interval", "frame_interval"),
                       ("dup_threshold", "dup_threshold"), ("device", "device"),
