@@ -105,6 +105,10 @@ class Settings:
     refine_boundaries: bool = True  # 翻页边界做局部细扫
     export_slides: bool = False  # 把每页幻灯片导出为图片
     crop_hash: bool = True  # 感知哈希前裁掉固定水印区域
+    layout: str = "flat"  # flat | lesson | course
+    course_name: str = ""  # 分层布局时用作课程目录名（默认用课程 ID）
+    min_stable_frames: int = 2  # 去重要求画面连续稳定 N 帧才算「新一页」
+    verify_tracks: bool = True  # 抽帧校验「电脑轨」是不是真的 PPT 画面
 
     def resolved_fixes_file(self) -> str:
         return self.fixes_file or str(self.home / "fixes.json")

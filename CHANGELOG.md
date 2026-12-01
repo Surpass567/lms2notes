@@ -6,9 +6,37 @@
 ## [Unreleased]
 
 ### 计划中
-- 输出 Word/PDF（复用 Markdown → docx）
-- 多学校 provider 适配
-- 多讲并发处理（`jobs` 目前仍是保留配置项）
+- OCR 版面分析（标题/正文/页脚分离，公式页保留原图）
+- 多讲并发处理（`jobs` 仍是保留配置项）
+- 输出 Word/PDF
+
+## [0.1.3] - 2026-12-01
+
+第二轮用户评审落地：把「输出散落」「同一页被拆多页」「取错轨道」和「Cookie 明文」四件事补上。
+
+### 新增
+
+- **`--layout {flat,lesson,course}`**：`course` 会按「课程 / 第 NN 讲」归档，并自动生成
+  **`INDEX.md`**（讲次 / 标题 / 幻灯片数 / 句数 / 相对链接）；`lesson` 每讲一个目录。
+  配套 `--course-name` 自定义课程目录名。
+- **帧去重「稳定 N 帧」判定**（`--min-stable-frames`，默认 2）：新画面必须连续稳定 N 帧才
+  算翻页，鼠标移动、动画、水印闪烁不再被当成新页（老师翻回上一页仍会正常记为新页）。
+- **轨道画面校验**：下载前抽一帧判断「电脑轨」是不是真的演示文稿画面（近白像素占比 + 平均亮度），
+  不像就自动换另一条轨并告警——不再盲信 `0-`/`2-` 文件名前缀。可用 `--no-verify-tracks` 关闭。
+- **登录态加密存储**：`cookies.json` 在 Windows 上用 **DPAPI**（`CryptProtectData`）加密，
+  只有同一用户同一机器能解开；并尽力用 `icacls` 把 ACL 收成仅当前用户。
+  旧明文文件仍可读取；`doctor` 会显示「DPAPI 加密 / 明文」。
+
+### 改进
+
+- `doctor` 增加：转写设备、输出布局、登录态存储方式。
+- `--new-only` 与 `--layout` 联动：按布局定位历史产物，避免重复处理。
+- `manifest.json` 与 `INDEX.md` 一起刷新，输出目录一眼可导航。
+
+### 测试
+
+- 新增 21 个用例（分层路径/索引渲染、稳定帧去重、画面判别、DPAPI 往返与明文兼容、
+  `--new-only` 与布局联动），共 **95** 个离线单测。
 
 ## [0.1.2] - 2026-12-01
 
@@ -90,6 +118,7 @@
 - 句子时间戳为“块内均分”估计，精度到十秒级；
 - 纯图片页 OCR 无文字。
 
-[Unreleased]: https://github.com/Surpass567/lms2notes/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Surpass567/lms2notes/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/Surpass567/lms2notes/releases/tag/v0.1.3
 [0.1.1]: https://github.com/Surpass567/lms2notes/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Surpass567/lms2notes/releases/tag/v0.1.0

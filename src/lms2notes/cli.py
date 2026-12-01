@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence
 
 import requests
 
-from . import __version__
+from . import __version__, layout
 from .auth import (
     build_session,
     expired,
@@ -28,7 +28,7 @@ from .auth import (
 )
 from .config import Settings
 from .download import download as download_track
-from .download import track_filename
+from .download import lesson_slug, track_filename
 from .errors import AuthError, DependencyError, Lms2NotesError, ProviderError
 from .logging_utils import ProgressPrinter, get_logger, setup_logging
 from .models import Lesson
@@ -61,6 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--export-slides", action="store_true", help="额外导出每页幻灯片图片到 <out>/slides/")
     p.add_argument("--no-refine", action="store_true", help="关闭翻页边界局部细扫（更快）")
     p.add_argument("--new-only", action="store_true", help="只处理还没有输出 Markdown 的讲次")
+    p.add_argument("--layout", choices=["flat", "lesson", "course"], default="flat",
+                   help="输出组织方式：flat=全平铺；lesson=每讲一目录；course=课程/讲次 两级并生成 INDEX.md")
+    p.add_argument("--course-name", help="course 布局下用作课程目录名（默认用课程 ID）")
+    p.add_argument("--min-stable-frames", type=int, help="去重要求画面稳定 N 帧才算新页（默认 2）")
+    p.add_argument("--no-verify-tracks", action="store_true", help="跳过「抽帧校验是否 PPT 画面」")
     sub = p.add_subparsers(dest="command", required=True)
 
     # login
@@ -149,9 +154,13 @@ def make_settings(args: argparse.Namespace) -> Settings:
         "fixes_file": str(getattr(args, "fixes", "") or ""),
         "export_slides": bool(getattr(args, "export_slides", False)),
         "refine_boundaries": not bool(getattr(args, "no_refine", False)),
+        "layout": str(getattr(args, "layout", "flat") or "flat"),
+        "course_name": str(getattr(args, "course_name", "") or ""),
+        "verify_tracks": not bool(getattr(args, "no_verify_tracks", False)),
     }
     for key, attr in (("chunk_seconds", "chunk_seconds"), ("frame_interval", "frame_interval"),
-                      ("dup_threshold", "dup_threshold"), ("device", "device")):
+                      ("dup_threshold", "dup_threshold"), ("device", "device"),
+                      ("min_stable_frames", "min_stable_frames")):
         value = getattr(args, attr, None)
         if value is not None:
             overrides[key] = value
@@ -342,14 +351,19 @@ def cmd_all(args: argparse.Namespace) -> int:
     by_id = {str(x.get("lesson_id")): x for x in manifest if x.get("lesson_id")}
 
     skipped = 0
+    course_label = settings.course_name or str(settings.course_id or "course")
     for lesson in lessons:
-        if args.new_only and _already_done(out, lesson):
+        if args.new_only and _already_done(out, lesson, settings):
             print(f"[{lesson.index:02d}] 已有输出，跳过（--new-only）")
             skipped += 1
             continue
         print(f"\n=== [{lesson.index:02d}] {lesson.title}")
         video = pipeline.fetch_lesson(lesson, video_dir)
-        arts = pipeline.process_video(video, lesson.title, out_dir=out, force=args.force)
+        lesson_out = layout.resolve_out_dir(
+            out, settings.layout, course=course_label, index=lesson.index,
+            slug=lesson_slug(lesson), title=lesson.title,
+        )
+        arts = pipeline.process_video(video, lesson.title, out_dir=lesson_out, force=args.force)
         by_id[str(lesson.lesson_id)] = {
             "index": lesson.index, "lesson_id": lesson.lesson_id, "title": lesson.title,
             "video": str(video), "aligned": str(arts.aligned_md), "transcript": str(arts.transcript_md),
@@ -359,16 +373,24 @@ def cmd_all(args: argparse.Namespace) -> int:
 
     merged = list(by_id.values())
     manifest_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    index_path = layout.write_index(out, merged, course=course_label, layout=settings.layout)
     print(f"\n输出目录：{out}（共 {len(merged)} 讲有记录，本次跳过 {skipped} 讲）")
+    print(f"索引：{index_path}")
     return EXIT_OK
 
 
-def _already_done(out: Path, lesson: Lesson) -> bool:
-    """该讲次是否已经生成过对照稿（按 slug 匹配文件名）。"""
-    from .download import lesson_slug
-
+def _already_done(out: Path, lesson: Lesson, settings: Settings) -> bool:
+    """该讲次是否已经生成过对照稿（按布局 + slug 匹配）。"""
+    course_label = settings.course_name or str(settings.course_id or "course")
+    target = layout.resolve_out_dir(
+        out, settings.layout, course=course_label, index=lesson.index,
+        slug=lesson_slug(lesson), title=lesson.title,
+    )
     slug = lesson_slug(lesson)
-    return any(out.glob(f"{slug}*_PPT对照.md"))
+    return any(
+        any(root.glob(f"{slug}*_PPT对照.md"))
+        for root in (target, out, out / course_label)
+    )
 
 
 def cmd_transcribe(args: argparse.Namespace) -> int:
@@ -377,15 +399,26 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
     settings = make_settings(args)
     out = Path(args.out).expanduser().resolve()
     pipeline = Pipeline(settings, None, on_stage=ProgressPrinter())
-    for raw in args.videos:
+    done: List[Dict[str, object]] = []
+    course_label = settings.course_name or "本地视频"
+    for i, raw in enumerate(args.videos, 1):
         video = Path(raw).expanduser().resolve()
         if not video.exists():
             log.error("找不到文件：%s", video)
             continue
         print(f"\n=== {video.name}")
-        arts = pipeline.process_video(video, video.stem, out_dir=out, force=args.force)
+        lesson_out = layout.resolve_out_dir(
+            out, settings.layout, course=course_label, index=i, slug=video.stem, title=video.stem,
+        )
+        arts = pipeline.process_video(video, video.stem, out_dir=lesson_out, force=args.force)
+        done.append({"index": i, "title": video.stem, "aligned": str(arts.aligned_md),
+                     "transcript": str(arts.transcript_md), "slides": arts.slides,
+                     "sentences": arts.sentences})
         print("   " + arts.summary())
-    print(f"\n输出目录：{out}")
+    if done:
+        index_path = layout.write_index(out, done, course=course_label, layout=settings.layout)
+        print(f"\n索引：{index_path}")
+    print(f"输出目录：{out}")
     return EXIT_OK
 
 
@@ -468,6 +501,11 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         settings = Settings.load()
         print(f"  [INFO] 数据目录: {settings.home}")
         print(f"  [INFO] 模型目录: {settings.resolved_models_dir()}")
+        print(f"  [INFO] 转写设备: {settings.resolved_device()}")
+        print(f"  [INFO] 输出布局: {settings.layout}")
+        from .auth.secure import describe as describe_cookies
+
+        print(f"  [INFO] 登录态存储: {describe_cookies(settings.cookies_file)}")
     except Exception:  # noqa: BLE001
         pass
     return EXIT_OK

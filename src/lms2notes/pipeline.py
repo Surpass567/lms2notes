@@ -18,7 +18,7 @@ from .config import Settings
 from .download import download, track_filename
 from .errors import Cancelled
 from .logging_utils import get_logger
-from .models import Lesson, Slide
+from .models import Lesson, Slide, Track
 from .providers import Provider
 from .providers.xjtu import pick_screen_tracks
 from .render import render_aligned, render_transcript, write_outputs
@@ -84,12 +84,12 @@ class Pipeline:
         return self.provider.list_lessons()
 
     def fetch_lesson(self, lesson: Lesson, video_dir: Path) -> Path:
-        """解析并下载电脑（PPT）轨。"""
+        """解析并下载电脑（PPT）轨；下载前抽一帧确认它真的是 PPT 画面。"""
         if not self.provider:
             raise RuntimeError("未配置 provider，无法下载")
         self._emit(f"[{lesson.index:02d}] 解析视频地址", None, lesson.title[:40])
         tracks = self.provider.resolve(lesson)
-        target = pick_screen_tracks(tracks)[0]
+        target = self._choose_screen_track(tracks)
         dest = video_dir / track_filename(lesson, target)
         if dest.exists() and dest.stat().st_size > 0:
             self._emit("视频已存在，跳过下载", 1.0, dest.name)
@@ -101,6 +101,27 @@ class Pipeline:
             self._emit(f"[{lesson.index:02d}] 下载", ratio, f"{done / 1024 ** 3:.2f} GB")
 
         return download(target, dest, progress=progress)
+
+    def _choose_screen_track(self, tracks: List[Track]) -> Track:
+        """优先选「电脑画面」轨；开启校验时抽帧确认真的是演示文稿画面。"""
+        preferred = pick_screen_tracks(tracks)[0]
+        if not self.settings.verify_tracks or len(tracks) < 2:
+            return preferred
+        from .trackcheck import check_url
+
+        order = [preferred] + [t for t in tracks if t is not preferred]
+        self._emit("校验轨道画面", None, "抽帧判断是否 PPT")
+        for track in order:
+            verdict = check_url(track.url, self.settings, at=8.0)
+            if verdict is None:  # 无法判断（没装 cv2 / 抽帧失败）→ 信任默认
+                return preferred
+            if verdict:
+                if track is not preferred:
+                    log.warning("默认「电脑画面」轨不像 PPT，改用 %s 轨（%s）",
+                                track.kind, track.filename[:40])
+                return track
+        log.warning("两条轨都不太像 PPT 画面，仍使用默认轨；如结果异常请改用 --both 后手动确认")
+        return preferred
 
     # ---------------- 视频处理 ----------------
     def process_video(
@@ -245,6 +266,7 @@ class Pipeline:
             keep = media.dedupe_frames(
                 frames, self.settings.dup_threshold,
                 crop_borders=self.settings.crop_hash,
+                min_stable=self.settings.min_stable_frames,
                 progress=lambda d, t: self._emit("帧去重", d / max(1, t), f"{d}/{t}"),
             )
             if self.settings.export_slides:

@@ -107,17 +107,64 @@ def extract_frames(
     return frames
 
 
+def _hash_distance(a, b) -> int:
+    """两个哈希之间的差异位数（支持 numpy 数组与普通序列）。"""
+    try:
+        import numpy as np  # type: ignore
+
+        if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+            return int(np.count_nonzero(np.asarray(a) != np.asarray(b)))
+    except Exception:  # noqa: BLE001
+        pass
+    return sum(1 for x, y in zip(a, b) if x != y)
+
+
+def _stable(hashes: Sequence[object], start: int, min_stable: int, threshold: int) -> bool:
+    """从 start 起连续 min_stable 帧是否几乎不变（滤掉鼠标/动画等瞬态）。"""
+    if min_stable <= 1:
+        return True
+    end = min(len(hashes), start + min_stable)
+    return all(
+        _hash_distance(hashes[start], hashes[j]) < threshold
+        for j in range(start + 1, end)
+    )
+
+
+def select_keyframes(
+    hashes: Sequence[object],
+    threshold: int = 6,
+    min_stable: int = 2,
+) -> List[int]:
+    """从帧哈希序列里挑出「翻页点」：差异够大 **且** 画面随后稳住 N 帧。
+
+    只比"与上一页的差异"会把鼠标移动、动画、水印闪烁都当成新页；
+    加上"稳定 N 帧"后，只有真正停留的新画面才会被采纳。
+    """
+    keep: List[int] = []
+    prev_page = None
+    for i, h in enumerate(hashes):
+        if prev_page is not None and _hash_distance(h, prev_page) < threshold:
+            continue
+        if not _stable(hashes, i, min_stable, threshold):
+            continue
+        keep.append(i)
+        prev_page = h
+    return keep
+
+
 def dedupe_frames(
     frames: Sequence[Path],
     threshold: int = 6,
     *,
     crop_borders: bool = True,
+    min_stable: int = 2,
     progress: Optional[Callable[[int, int], None]] = None,
 ) -> List[int]:
     """用 32×32 缩略图的二值哈希去重，返回保留下来的帧下标（0 基）。
 
     ``crop_borders`` 会先裁掉上下边缘：录播画面顶部是录制时间戳、
     底部常有教室编号水印，鼠标一动也会改哈希——不裁的话同一页会被判成多页。
+    ``min_stable`` 要求新画面连续稳定 N 帧才算一页（默认 2）。
     """
     try:
         import cv2  # type: ignore
@@ -125,24 +172,35 @@ def dedupe_frames(
     except ImportError as exc:  # pragma: no cover
         raise MediaError("去重需要 opencv-python-headless 与 numpy：pip install 'lms2notes[ocr]'") from exc
 
-    keep: List[int] = []
-    prev = None
+    hashes: List[object] = []
     for i, path in enumerate(frames):
         img = _imread_gray(path, cv2, np)
         if img is None:
+            hashes.append(None)
             continue
         if crop_borders:
             h, w = img.shape[:2]
             img = img[int(h * 0.08): int(h * 0.92), int(w * 0.03): int(w * 0.97)]
         small = cv2.resize(img, (32, 32))
         _, th = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        bits = (th > 127).flatten()
-        if prev is None or int(np.count_nonzero(bits != prev)) >= threshold:
-            keep.append(i)
-            prev = bits
+        hashes.append((th > 127).flatten())
         if progress:
             progress(i + 1, len(frames))
-    log.info("去重后保留 %d/%d 帧（约等于幻灯片页数）", len(keep), len(frames))
+
+    # 读不出来的帧用前一帧哈希占位，避免 None 参与比较
+    filled: List[object] = []
+    last = None
+    for h in hashes:
+        if h is None:
+            h = last
+        else:
+            last = h
+        filled.append(h)
+    filled = [h for h in filled if h is not None]
+
+    keep = select_keyframes(filled, threshold, min_stable)
+    log.info("去重后保留 %d/%d 帧（约等于幻灯片页数，min_stable=%d）",
+             len(keep), len(frames), min_stable)
     return keep
 
 

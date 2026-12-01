@@ -19,18 +19,25 @@ SESSION_COOKIE_HINTS = ("session", "SESSION", "JSESSIONID", "token", "role_token
 
 
 def save_cookies(cookies: Sequence[Cookie], path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(list(cookies), ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
+    """保存登录态：Windows 上默认用 DPAPI 加密（见 auth/secure.py）。"""
+    from .secure import dump_json, write_private
+
+    return write_private(path, dump_json(list(cookies)))
 
 
 def load_cookies(path: Path) -> List[Cookie]:
     if not path.exists():
         raise AuthError(f"未找到登录态文件：{path}")
+    from .secure import load_json, read_private
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = load_json(read_private(path))
     except json.JSONDecodeError as exc:
-        raise AuthError(f"登录态文件不是合法 JSON：{path}") from exc
+        raise AuthError(f"登录态文件内容损坏：{path}") from exc
+    except OSError as exc:
+        raise AuthError(
+            f"无法解密登录态（{exc}）——通常是换了机器/用户；请重新 login。"
+        ) from exc
     if not isinstance(data, list):
         raise AuthError("登录态文件格式应为 Cookie 列表")
     return [c for c in data if isinstance(c, dict) and c.get("name")]

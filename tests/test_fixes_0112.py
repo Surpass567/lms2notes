@@ -109,9 +109,9 @@ def test_already_done_detects_existing_markdown(tmp_path) -> None:
     from lms2notes.cli import _already_done
 
     lesson = Lesson(lesson_id=1, title="课 2026-11-01 19:10:00-20:00:00", index=1)
-    assert not _already_done(tmp_path, lesson)
+    assert not _already_done(tmp_path, lesson, Settings())
     (tmp_path / "20261101_1910_PPT对照.md").write_text("x", encoding="utf-8")
-    assert _already_done(tmp_path, lesson)
+    assert _already_done(tmp_path, lesson, Settings())
 
 
 # ---------------------------------------------------------------- device / manifest
