@@ -9,7 +9,7 @@
 | 文件 | 大小 | 能做什么 | 适合谁 |
 |---|---|---|---|
 | `...-win64-lite.zip` | **约 23 MB** | **只下载**课程回放（电脑画面 / PPT 轨） | 只想把视频拿下来；或给别人转写 |
-| `...-win64-full-portable.zip` | **约 0.9–1.1 GB** | 下载 **+** 语音转写 **+** PPT 文字识别 **+** PPT 对照稿；**内置 ffmpeg 与便携 Python** | 想要完整效果（推荐） |
+| `...-win64-full-portable.zip` | **约 500 MB**（解压 ~1.3 GB） | 下载 **+** 语音转写 **+** PPT 文字识别 **+** PPT 对照稿；**内置 ffmpeg 与便携 Python** | 想要完整效果（推荐） |
 
 > 两个包都**不含语音模型**。full 版首次转写会自动下载约 **1–2 GB** 模型到解压目录下的
 > `models\`，之后完全离线可用。所以第一次转写请留出时间与磁盘。
@@ -97,8 +97,14 @@ lms2notes-...-win64-lite/
 删掉解压目录 + `%USERPROFILE%\.lms2notes`（登录态与缓存）即可，不留系统痕迹。
 
 **为什么 full 版这么大**
-体积主要来自 PyTorch（约 430 MB）与 OpenCV、onnxruntime、SciPy 等 CPU 依赖；
+体积主要来自 PyTorch（约 500 MB）与 OpenCV、onnxruntime、SciPy、transformers 等 CPU 依赖；
 语音/OCR 模型另外还有 1–2 GB，放在 `models\` 里（首次运行时自动下载）。
+
+构建时会用 `packaging/slim_portable.py` 删掉头文件、静态库、测试目录与 `.pyc`（约省 460 MB），
+并移除推理用不到的 `numba` / `llvmlite` / `sklearn` / `sympy`（再省 249 MB），最终 zip 约 **500 MB**。
+
+> ⚠️ 注意：`torch/testing` 看着像测试目录，其实是 `torch.autograd` 的运行时依赖，**不能删**
+> （删了会 `ModuleNotFoundError: torch.testing`）。
 
 ## 自己构建
 
