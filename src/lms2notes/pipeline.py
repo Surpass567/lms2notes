@@ -1,0 +1,248 @@
+"""端到端流水线：下载 → 音频 → 转写 → 抽帧 → OCR → 对齐 → 输出。
+
+每一步都会缓存中间产物到 ``<home>/work/<slug>/``，中断后重跑可续。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+from . import media
+from . import ocr as ocr_mod
+from .align import assign_sentences, build_slides, coverage, sentences_from_chunks
+from .config import Settings
+from .download import download, track_filename
+from .errors import Cancelled
+from .logging_utils import get_logger
+from .models import Lesson, Slide
+from .providers import Provider
+from .providers.xjtu import pick_screen_tracks
+from .render import render_aligned, render_transcript, write_outputs
+
+log = get_logger("pipeline")
+
+StageCb = Callable[[str, Optional[float], str], None]
+
+
+@dataclass
+class Artifacts:
+    """一次处理的产物与统计。"""
+
+    slug: str
+    video: Optional[Path] = None
+    wav: Optional[Path] = None
+    chunks: List[Path] = field(default_factory=list)
+    asr_json: Optional[Path] = None
+    ocr_json: Optional[Path] = None
+    aligned_md: Optional[Path] = None
+    transcript_md: Optional[Path] = None
+    slides: int = 0
+    sentences: int = 0
+    coverage: Dict[str, float] = field(default_factory=dict)
+
+    def summary(self) -> str:
+        return (
+            f"{self.slug}: 幻灯片 {self.slides} 页 / 讲稿 {self.sentences} 句"
+            f"（{self.aligned_md.name if self.aligned_md else '-'}）"
+        )
+
+
+class Pipeline:
+    def __init__(
+        self,
+        settings: Settings,
+        provider: Optional[Provider] = None,
+        *,
+        on_stage: Optional[StageCb] = None,
+        cancel: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        self.settings = settings
+        self.provider = provider
+        self.on_stage = on_stage
+        self.cancel = cancel
+
+    # ---------------- 辅助 ----------------
+    def _emit(self, stage: str, ratio: Optional[float] = None, info: str = "") -> None:
+        if self.cancel and self.cancel():
+            raise Cancelled("用户已取消")
+        if self.on_stage:
+            self.on_stage(stage, ratio, info)
+
+    def _workdir(self, slug: str) -> Path:
+        path = self.settings.work_dir / slug
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    # ---------------- 课程 ----------------
+    def lessons(self) -> List[Lesson]:
+        if not self.provider:
+            raise RuntimeError("未配置 provider，无法列出课程")
+        return self.provider.list_lessons()
+
+    def fetch_lesson(self, lesson: Lesson, video_dir: Path) -> Path:
+        """解析并下载电脑（PPT）轨。"""
+        if not self.provider:
+            raise RuntimeError("未配置 provider，无法下载")
+        self._emit(f"[{lesson.index:02d}] 解析视频地址", None, lesson.title[:40])
+        tracks = self.provider.resolve(lesson)
+        target = pick_screen_tracks(tracks)[0]
+        dest = video_dir / track_filename(lesson, target)
+        if dest.exists() and dest.stat().st_size > 0:
+            self._emit("视频已存在，跳过下载", 1.0, dest.name)
+            return dest
+        self._emit(f"[{lesson.index:02d}] 下载 {target.kind}", 0.0, f"{target.size_gb:.2f} GB")
+
+        def progress(done: int, total: int) -> None:
+            ratio = (done / total) if total else None
+            self._emit(f"[{lesson.index:02d}] 下载", ratio, f"{done / 1024 ** 3:.2f} GB")
+
+        return download(target, dest, progress=progress)
+
+    # ---------------- 视频处理 ----------------
+    def process_video(
+        self,
+        video: Path,
+        title: str,
+        *,
+        out_dir: Path,
+        slug: Optional[str] = None,
+        force: bool = False,
+    ) -> Artifacts:
+        """对一段本地视频跑完整处理链。"""
+        slug = slug or video.stem
+        work = self._workdir(slug)
+        arts = Artifacts(slug=slug, video=video)
+
+        # 1) 音频
+        wav = work / "audio.wav"
+        if force or not wav.exists():
+            self._emit("抽取音频", None, "16k 单声道 + 归一化")
+            media.extract_audio(video, wav, self.settings)
+        arts.wav = wav
+
+        # 2) 切块
+        chunk_dir = work / "chunks"
+        chunks = sorted(chunk_dir.glob("c_*.wav"))
+        if force or not chunks:
+            self._emit("音频切块", None, f"{self.settings.chunk_seconds} 秒/块")
+            chunks = media.split_audio(wav, chunk_dir, self.settings)
+        arts.chunks = chunks
+
+        # 3) 转写
+        from .asr import transcribe_chunks
+
+        asr_json = work / "asr.json"
+        raw_chunks = _read_json_list(asr_json) if asr_json.exists() and not force else []
+        if not raw_chunks:
+            self._emit("语音转写", 0.0, f"{len(chunks)} 块")
+
+            def asr_progress(done: int, total: int, info: str) -> None:
+                self._emit("语音转写", done / max(1, total), info)
+
+            raw_chunks = transcribe_chunks(
+                chunks, self.settings, asr_json, progress=asr_progress, force=force
+            )
+        else:
+            self._emit("语音转写（缓存）", 1.0, f"{len(raw_chunks)} 块")
+        arts.asr_json = asr_json
+        chunks_text = self._apply_fixes(raw_chunks)
+        sentences = sentences_from_chunks(chunks_text, chunk_seconds=self.settings.chunk_seconds)
+        arts.sentences = len(sentences)
+
+        # 4) 抽帧 + 去重 + OCR
+        slides = self._slides(video, work, force=force)
+        arts.slides = len(slides)
+
+        # 5) 对齐 + 渲染
+        segments = assign_sentences(
+            slides, sentences,
+            total_end=sentences[-1].end if sentences else media.probe_duration(video, self.settings),
+        )
+        arts.coverage = coverage(segments)
+        meta = {
+            "讲次": title,
+            "视频": video.name,
+            "幻灯片": f"{len(slides)} 页",
+            "讲稿": f"{len(sentences)} 句",
+            "有讲解的页占比": f"{arts.coverage['with_speech'] * 100:.0f}%",
+            "平均每页停留": f"{arts.coverage['avg_duration'] / 60:.1f} 分钟",
+        }
+        self._emit("生成 Markdown", 1.0, "PPT 对照稿 + 逐句讲稿")
+        paths = write_outputs(
+            out_dir, slug,
+            render_aligned(title, segments, meta=meta),
+            render_transcript(title, sentences, meta=meta),
+        )
+        arts.aligned_md, arts.transcript_md = paths["aligned"], paths["transcript"]
+        return arts
+
+    def _apply_fixes(self, chunks: List[Dict[str, object]]) -> List[Dict[str, object]]:
+        """应用用户维护的术语纠错表（<home>/fixes.json 或 --fixes 指定）。"""
+        from .fixes import apply_fixes, compile_rules, load_rules
+
+        raw = load_rules(Path(self.settings.resolved_fixes_file()))
+        if not raw:
+            return chunks
+        rules = compile_rules(raw)
+        self._emit("术语纠错", None, f"{len(rules)} 条规则")
+        return [
+            {**item, "text": apply_fixes(str(item.get("text") or ""), rules)}
+            for item in chunks
+        ]
+
+    def _slides(self, video: Path, work: Path, *, force: bool) -> List[Slide]:
+        """抽帧 → 去重 → OCR → 幻灯片列表（带缓存）。"""
+        ocr_json = work / "ocr.json"
+        keep_json = work / "keep_frames.json"
+        frames_dir = work / "frames"
+
+        if not force and ocr_json.exists() and keep_json.exists():
+            ocr_results = _read_json_list(ocr_json)
+            keep = [int(x) for x in (_read_json(keep_json) or [])]
+            self._emit("幻灯片识别（缓存）", 1.0, f"{len(keep)} 页")
+        else:
+            frames = media.extract_frames(video, frames_dir, self.settings)
+            self._emit("帧去重", 0.0, f"{len(frames)} 帧")
+            keep = media.dedupe_frames(
+                frames, self.settings.dup_threshold,
+                progress=lambda d, t: self._emit("帧去重", d / max(1, t), f"{d}/{t}"),
+            )
+            kept_paths = [frames[i] for i in keep]
+            ocr_results = ocr_mod.recognize_frames(
+                kept_paths, self.settings,
+                progress=lambda d, t: self._emit("PPT 文字识别", d / max(1, t), f"{d}/{t} 页"),
+            )
+            # 归一化 idx：recognize_frames 的下标是“保留帧”的下标，换回原始帧序号
+            for item, orig in zip(ocr_results, keep):
+                item["idx"] = int(orig)
+            _write_json(ocr_json, ocr_results)
+            _write_json(keep_json, keep)
+            if not self.settings.keep_frames:
+                shutil.rmtree(frames_dir, ignore_errors=True)
+
+        return build_slides(
+            ocr_results, keep, self.settings.frame_interval,
+            clean=ocr_mod.clean_slide_lines, is_slide=ocr_mod.is_slide_text,
+        )
+
+
+# ---------------------------------------------------------------- 小工具
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def _read_json_list(path: Path) -> List[Dict[str, object]]:
+    data = _read_json(path)
+    return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
