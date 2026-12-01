@@ -114,7 +114,7 @@ def main() -> int:
                     notes.append(f"sdist 版本 {version}")
                     if version != expected:
                         failures.append(f"{name} 版本不符：{version} != {expected}")
-                elif name.endswith(".zip") and local.exists():
+                elif (name.endswith(".zip") or ".zip.part" in name) and local.exists():
                     digest = str(asset.get("digest") or "")
                     remote_sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
                     local_sha = sha256(local)
