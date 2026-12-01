@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lms2notes"
+version = "0.1.0"
+description = "思源学堂(XJTU LMS) 课堂回放 → 逐句讲稿 + PPT 文字对照（CLI + GUI）"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Surpass567" }]
+keywords = ["xjtu", "lms", "asr", "funasr", "ocr", "subtitle", "lecture-notes"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Environment :: Win32 (MS Windows)",
+  "Intended Audience :: Education",
+  "Natural Language :: Chinese (Simplified)",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Education",
+  "Topic :: Multimedia :: Video",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = ["requests>=2.31"]
+
+[project.optional-dependencies]
+# 从浏览器导出登录态（Edge/Chrome + CDP）
+browser = ["websocket-client>=1.7"]
+# 语音转写（体积较大，约 2GB 模型缓存）
+asr = ["funasr>=1.1", "torch>=2.0", "torchaudio>=2.0", "soundfile>=0.12"]
+# 幻灯片 OCR
+ocr = ["rapidocr-onnxruntime>=1.3", "opencv-python-headless>=4.8", "numpy>=1.24"]
+# 全部功能
+all = [
+  "lms2notes[browser,asr,ocr]",
+]
+dev = ["pytest>=7.4", "pytest-cov>=4.1", "ruff>=0.5"]
+
+[project.scripts]
+lms2notes = "lms2notes.cli:main"
+lms2notes-gui = "lms2notes.gui:main"
+
+[project.urls]
+Homepage = "https://github.com/Surpass567/lms2notes"
+Documentation = "https://github.com/Surpass567/lms2notes/tree/main/docs"
+Issues = "https://github.com/Surpass567/lms2notes/issues"
+Changelog = "https://github.com/Surpass567/lms2notes/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+lms2notes = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF", "BLE"]
+# 说明：UP006/UP035/UP045 要求全面改用 PEP 585/604 写法；本项目兼容 3.9 且有意保留
+# typing.List 等显式注解以便阅读，故关闭这三条。
+ignore = ["E501", "B008", "RUF001", "RUF002", "RUF003", "UP006", "UP035", "UP045", "E741"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+"src/lms2notes/gui.py" = ["E402"]

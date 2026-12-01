@@ -1,0 +1,43 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ---- 运行产物（不要提交录像、音频、模型、导出稿） ----
+work/
+out/
+*.mp4
+*.mkv
+*.wav
+*.m4a
+*.flac
+frames/
+chunks/
+models/
+modelscope_cache/
+
+# ---- 登录态与隐私（绝对不要提交） ----
+cookies.json
+cookies*.txt
+*.cookie
+EdgeProfile/
+ChromeProfile/
+.env
+*.local.toml
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
