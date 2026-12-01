@@ -19,11 +19,15 @@ src/lms2notes/
 ├── asr/             转写引擎（FunASR），分块 + 缓存 + 容错
 ├── ocr.py           RapidOCR + 噪声过滤（时间戳/水印/桌面画面）
 ├── align.py         ★ 核心：句子按时间重叠落到幻灯片
+├── layout.py        输出组织（flat/lesson/course）+ INDEX.md 生成
+├── trackcheck.py    轨道画面校验（抽帧判断是否演示文稿）
 ├── render.py        Markdown 渲染（对照稿 / 逐句讲稿）
 ├── pipeline.py      编排：下载 → 音频 → 转写 → 抽帧 → OCR → 对齐 → 输出
-├── cli.py           子命令：login/list/download/all/transcribe/align/doctor/gui
+├── cli.py           子命令：login/courses/list/download/all/transcribe/align/doctor/gui
 └── gui.py           Tkinter 三页签界面（后台线程 + 队列）
 ```
+
+`auth/secure.py` 负责登录态落盘：Windows 上过 DPAPI 加密并收紧 ACL，其它平台回退明文。
 
 ## 关键设计决策
 
