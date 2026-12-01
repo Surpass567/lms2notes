@@ -5,10 +5,11 @@
 输出 Markdown，复习时一眼对上「这页 PPT 当时老师讲了什么」。
 
 <p align="left">
+  <a href="https://github.com/Surpass567/lms2notes/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/Surpass567/lms2notes/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="python" src="https://img.shields.io/badge/python-3.9%2B-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey">
-  <img alt="tests" src="https://img.shields.io/badge/tests-54%20passed-brightgreen">
+  <a href="https://github.com/Surpass567/lms2notes/releases"><img alt="release" src="https://img.shields.io/github/v/release/Surpass567/lms2notes"></a>
 </p>
 
 > 已实测：一门 24 学时的课（18 节回放）全自动处理，产出 18 份对照稿。每节课约 10–15 分钟机时。
