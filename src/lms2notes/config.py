@@ -39,21 +39,39 @@ def default_home() -> Path:
 
 
 def app_dir() -> Path:
-    """程序所在目录：源码运行时是仓库根，打包（PyInstaller）后是 exe 所在目录。"""
+    """程序所在目录。
+
+    * 免安装版（便携运行时）：启动脚本会设 ``LMS2NOTES_APP_DIR``，指向解压目录；
+    * PyInstaller 打包：exe 所在目录；
+    * 源码 / pip 安装：仓库根目录。
+    """
+    env = os.environ.get("LMS2NOTES_APP_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
     if getattr(sys, "frozen", False):  # PyInstaller
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent.parent
 
 
 def _bundled_candidates(name: str) -> List[Path]:
-    """打包版把 ffmpeg/ffprobe 放在 exe 旁边或 ffmpeg/ 子目录里。"""
-    bases = [app_dir(), app_dir() / "ffmpeg"]
+    """免安装版把 ffmpeg/ffprobe 放在程序目录或 ffmpeg/ 子目录里。"""
+    suffix = ".exe" if sys.platform == "win32" else ""
+    fname = f"{name}{suffix}"
+    bases = [app_dir(), app_dir() / "ffmpeg", Path.cwd(), Path.cwd() / "ffmpeg"]
+    # 便携版里包可能装进 site-packages，向上两层也能碰到解压目录
+    for parent in list(app_dir().parents)[:3]:
+        bases.extend([parent, parent / "ffmpeg"])
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        bases.append(Path(meipass))
-        bases.append(Path(meipass) / "ffmpeg")
-    suffix = ".exe" if sys.platform == "win32" else ""
-    return [b / f"{name}{suffix}" for b in bases]
+        bases.extend([Path(meipass), Path(meipass) / "ffmpeg"])
+    seen, out = set(), []
+    for base in bases:
+        cand = base / fname
+        key = str(cand).lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(cand)
+    return out
 
 
 @dataclass
@@ -145,15 +163,15 @@ class Settings:
         env = os.environ.get("MODELSCOPE_CACHE")
         if env:
             return env
-        if getattr(sys, "frozen", False):
-            # 免安装版：模型放 exe 旁边（便携）或 %LOCALAPPDATA%
-            portable = app_dir() / "models"
+        portable_models = app_dir() / "models"
+        if os.environ.get("LMS2NOTES_APP_DIR") or getattr(sys, "frozen", False):
+            # 免安装版：模型放程序目录（便携）或 %LOCALAPPDATA%
             try:
-                portable.mkdir(parents=True, exist_ok=True)
-                probe = portable / ".writable"
+                portable_models.mkdir(parents=True, exist_ok=True)
+                probe = portable_models / ".writable"
                 probe.write_text("1", encoding="utf-8")
                 probe.unlink()
-                return str(portable)
+                return str(portable_models)
             except OSError:
                 local = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "lms2notes" / "models"
                 local.mkdir(parents=True, exist_ok=True)

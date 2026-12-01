@@ -51,15 +51,18 @@
 
 ### 零安装（Windows 同学首选，不用装 Python）
 
-到 [Releases](https://github.com/Surpass567/lms2notes/releases) 下载、解压、双击 `lms2notes-gui.exe`：
+到 [Releases](https://github.com/Surpass567/lms2notes/releases) 下载、解压、双击启动：
 
 | 包 | 大小 | 能做什么 |
 |---|---|---|
 | `...-win64-lite.zip` | 约 23 MB | 只下载回放（电脑画面/PPT 轨） |
-| `...-win64-full.zip` | 约 0.6–0.9 GB | 下载 + 语音转写 + PPT 识别 + 对照稿（内置 ffmpeg） |
+| `...-win64-full-portable.zip` | 约 0.9–1.1 GB | 下载 + 语音转写 + PPT 识别 + 对照稿（**内置便携 Python 与 ffmpeg**） |
 
-> 语音模型不含在包内：首次转写自动下载约 1–2 GB 到程序目录 `models\`，之后离线可用。
-> 详细步骤见 [docs/windows.md](docs/windows.md)。
+- lite 版：双击 `lms2notes-gui.exe`
+- full 版：双击 `start-gui.bat`（依赖与 ffmpeg 都已打包，无需装 Python）
+- 语音模型不含在包内：首次转写自动下载约 1–2 GB 到解压目录 `models\`，之后离线可用
+
+详细步骤与排错见 [docs/windows.md](docs/windows.md)。
 
 ### pip 安装（有 Python 的话）
 

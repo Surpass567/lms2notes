@@ -15,13 +15,15 @@
 **同学不用装 Python 了。**
 
 ### 新增
-- **Windows 免安装包**（PyInstaller 构建，解压即用，含 GUI）：
-  - `lms2notes-<ver>-win64-lite.zip`：仅下载功能（约 23 MB）
-  - `lms2notes-<ver>-win64-full.zip`：含语音转写 + PPT 识别（体积较大，内置 ffmpeg）
-- `packaging/build.py`：一条命令产出免安装目录与 zip；`--mode lite|full`
+- **Windows 免安装包**（解压即用、含 GUI，**无需安装 Python**）：
+  - `lms2notes-<ver>-win64-lite.zip`：PyInstaller 打包，仅下载功能（约 23 MB）
+  - `lms2notes-<ver>-win64-full-portable.zip`：**便携 CPython 3.12 + pip 安装的依赖 + 内置 ffmpeg**（约 1 GB），含语音转写与 PPT 识别
+  - 为什么 full 不用 PyInstaller：torch / funasr / modelscope 大量动态导入，静态分析会漏模块，还会把 tensorflow、pandas 等无关大包一起卷进来
+- `packaging/build.py`：一条命令产出 lite 免安装目录与 zip
+- `packaging/build_portable.py`：便携 Python 版（full）构建；`packaging/zip_dist.py`：单独压包
 - `.github/workflows/windows-build.yml`：打 tag 时自动在 Windows runner 上构建两档并附到 Release
-- 免安装版会把 FunASR 模型下载到 **exe 同级 `models\`**（便携，不污染系统）
-- 免安装版自动发现 **exe 同级的 `ffmpeg\`**，无需用户配 PATH
+- 免安装版把 FunASR 模型放**解压目录 `models\`**（便携，不污染系统；不可写时回退 `%LOCALAPPDATA%`）
+- 免安装版自动发现**解压目录的 `ffmpeg\`**，用户无需配 PATH
 
 ### 修复
 - Windows 控制台中文乱码（打包版启动时切到 UTF-8 代码页）
