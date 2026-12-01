@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -27,6 +28,8 @@ def transcribe_chunks(
     force: bool = False,
 ) -> List[ChunkResult]:
     """逐块转写；每块完成即落盘，中断后可续跑。"""
+    # 模型缓存目录必须在 import funasr 之前定好（免安装版放在 exe 旁边）
+    os.environ.setdefault("MODELSCOPE_CACHE", settings.resolved_models_dir())
     try:
         from funasr import AutoModel  # type: ignore
     except ImportError as exc:  # pragma: no cover

@@ -10,6 +10,23 @@
 - 输出 Word/PDF（复用 Markdown → docx）
 - 多学校 provider 适配
 
+## [0.1.1] - 2026-12-01
+
+**同学不用装 Python 了。**
+
+### 新增
+- **Windows 免安装包**（PyInstaller 构建，解压即用，含 GUI）：
+  - `lms2notes-<ver>-win64-lite.zip`：仅下载功能（约 23 MB）
+  - `lms2notes-<ver>-win64-full.zip`：含语音转写 + PPT 识别（体积较大，内置 ffmpeg）
+- `packaging/build.py`：一条命令产出免安装目录与 zip；`--mode lite|full`
+- `.github/workflows/windows-build.yml`：打 tag 时自动在 Windows runner 上构建两档并附到 Release
+- 免安装版会把 FunASR 模型下载到 **exe 同级 `models\`**（便携，不污染系统）
+- 免安装版自动发现 **exe 同级的 `ffmpeg\`**，无需用户配 PATH
+
+### 修复
+- Windows 控制台中文乱码（打包版启动时切到 UTF-8 代码页）
+- `doctor` 现在会显示运行模式（免安装/源码）、数据目录与模型目录
+
 ## [0.1.0] - 2026-12-01
 
 首个可用版本：把一学期的课堂回放流水线整理成可安装、可测试、可扩展的工程。
@@ -35,5 +52,6 @@
 - 句子时间戳为“块内均分”估计，精度到十秒级；
 - 纯图片页 OCR 无文字。
 
-[Unreleased]: https://github.com/Surpass567/lms2notes/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Surpass567/lms2notes/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Surpass567/lms2notes/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Surpass567/lms2notes/releases/tag/v0.1.0

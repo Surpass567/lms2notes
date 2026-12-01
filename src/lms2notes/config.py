@@ -12,7 +12,7 @@ import shutil
 import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .errors import DependencyError
 
@@ -36,6 +36,24 @@ def default_home() -> Path:
     if env:
         return Path(env).expanduser().resolve()
     return (Path.home() / ".lms2notes").resolve()
+
+
+def app_dir() -> Path:
+    """程序所在目录：源码运行时是仓库根，打包（PyInstaller）后是 exe 所在目录。"""
+    if getattr(sys, "frozen", False):  # PyInstaller
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def _bundled_candidates(name: str) -> List[Path]:
+    """打包版把 ffmpeg/ffprobe 放在 exe 旁边或 ffmpeg/ 子目录里。"""
+    bases = [app_dir(), app_dir() / "ffmpeg"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bases.append(Path(meipass))
+        bases.append(Path(meipass) / "ffmpeg")
+    suffix = ".exe" if sys.platform == "win32" else ""
+    return [b / f"{name}{suffix}" for b in bases]
 
 
 @dataclass
@@ -100,6 +118,9 @@ class Settings:
             if Path(self.ffmpeg).exists():
                 return self.ffmpeg
             raise DependencyError(f"--ffmpeg 指向的文件不存在：{self.ffmpeg}")
+        for cand in _bundled_candidates("ffmpeg"):
+            if cand.exists():
+                return str(cand)
         found = shutil.which("ffmpeg")
         if found:
             return found
@@ -111,9 +132,12 @@ class Settings:
         )
 
     def ffprobe_path(self) -> str:
+        for cand in _bundled_candidates("ffprobe"):
+            if cand.exists():
+                return str(cand)
         ff = self.ffmpeg_path()
-        cand = str(Path(ff).with_name("ffprobe" + (".exe" if sys.platform == "win32" else "")))
-        return cand if Path(cand).exists() else "ffprobe"
+        cand = Path(ff).with_name("ffprobe" + (".exe" if sys.platform == "win32" else ""))
+        return str(cand) if cand.exists() else "ffprobe"
 
     def resolved_models_dir(self) -> str:
         if self.models_dir:
@@ -121,6 +145,19 @@ class Settings:
         env = os.environ.get("MODELSCOPE_CACHE")
         if env:
             return env
+        if getattr(sys, "frozen", False):
+            # 免安装版：模型放 exe 旁边（便携）或 %LOCALAPPDATA%
+            portable = app_dir() / "models"
+            try:
+                portable.mkdir(parents=True, exist_ok=True)
+                probe = portable / ".writable"
+                probe.write_text("1", encoding="utf-8")
+                probe.unlink()
+                return str(portable)
+            except OSError:
+                local = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "lms2notes" / "models"
+                local.mkdir(parents=True, exist_ok=True)
+                return str(local)
         return str(Path.home() / ".cache" / "modelscope")
 
     # ---- 读写 ----

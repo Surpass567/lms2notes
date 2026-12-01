@@ -282,9 +282,28 @@ def _find_video(settings: Settings, slug: str) -> Optional[Path]:
     return None
 
 
+def _init_console() -> None:
+    """Windows 控制台默认 GBK，中文会变乱码；这里切到 UTF-8。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+            ctypes.windll.kernel32.SetConsoleCP(65001)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def cmd_doctor(_args: argparse.Namespace) -> int:
     print(f"lms2notes {__version__}")
-    print(f"Python {sys.version.split()[0]}  ({sys.platform})")
+    frozen = getattr(sys, "frozen", False)
+    print(f"Python {sys.version.split()[0]}  ({sys.platform})  运行模式："
+          f"{'免安装(打包)' if frozen else '源码/pip'}")
 
     def check(label: str, fn) -> None:
         try:
@@ -309,6 +328,12 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         print(f"  [OK]   登录态: {summarize(cookies)}")
     except Lms2NotesError as exc:
         print(f"  [MISS] 登录态: {exc}")
+    try:
+        settings = Settings.load()
+        print(f"  [INFO] 数据目录: {settings.home}")
+        print(f"  [INFO] 模型目录: {settings.resolved_models_dir()}")
+    except Exception:  # noqa: BLE001
+        pass
     return EXIT_OK
 
 
@@ -326,6 +351,7 @@ HANDLERS = {
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _init_console()
     args = build_parser().parse_args(argv)
     if args.command != "gui":
         setup_logging(verbose=args.verbose)
