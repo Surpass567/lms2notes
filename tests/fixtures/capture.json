@@ -1,0 +1,25 @@
+{
+  "data": {
+    "code": "5f0f190e21b24a348465c8142d1c2c8d",
+    "id": 516167,
+    "lesson_videos": [
+      {
+        "download_url": "https://review-class.example/0-lesson.mp4?X-Amz-Signature=aaa",
+        "file_key": "53406/0-53406-202609301930-202609302030.mp4",
+        "id": 1040321,
+        "is_best_audio": false,
+        "label": "INSTRUCTOR",
+        "size": 976954188
+      },
+      {
+        "download_url": "https://review-class.example/2-lesson.mp4?X-Amz-Signature=bbb",
+        "file_key": "53406/2-53406-202609301930-202609302030.mp4",
+        "id": 1040324,
+        "is_best_audio": true,
+        "label": "ENCODER",
+        "size": 350000000
+      }
+    ]
+  },
+  "error": null
+}
