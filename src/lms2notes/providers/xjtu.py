@@ -131,8 +131,14 @@ class XjtuProvider(Provider):
             resp = self.session.get(url, params=params, headers=headers)
         except requests.RequestException as exc:
             raise ProviderError(f"请求失败：{url} → {exc}") from exc
-        if resp.status_code in (401, 403):
-            raise AuthError(f"登录态无效（HTTP {resp.status_code}），请重新 login。")
+        if resp.status_code == 401:
+            raise AuthError("登录态无效（HTTP 401），请重新 login。")
+        if resp.status_code == 403:
+            # 403 通常不是「登录过期」，而是「这个账号没权限访问这门课」
+            raise ProviderError(
+                "无权限访问（HTTP 403）：请确认 --course 填的是你自己选的课（课程页 URL 里的数字）；"
+                "若是刚登录过，也可能是该课程未对你开放。"
+            )
         if resp.status_code != 200:
             raise ProviderError(f"接口返回 HTTP {resp.status_code}：{url}")
         try:

@@ -84,13 +84,16 @@ pip install -e ".[all,dev]"
 ## 三步开始（CLI）
 
 ```bash
-# ① 导出登录态（会临时关闭一次 Edge，完成后重新打开浏览器即可）
+# ① 导出登录态（默认用专用浏览器窗口，不会关你正在用的浏览器）
 lms2notes login
 
-# ② 看这门课有哪些回放（课程 ID = 课程页 URL 里的数字）
+# ② 看自己选了哪些课、课程 ID 是多少（不用去翻 URL）
+lms2notes courses
+
+# ③ 看这门课有哪些回放
 lms2notes --course 33644 list
 
-# ③ 一键处理：下载 → 转写 → OCR → 生成对照稿
+# ④ 一键处理：下载 → 转写 → OCR → 生成对照稿
 lms2notes --course 33644 all --only 1,2,3 --out notes
 ```
 
@@ -106,14 +109,27 @@ notes/manifest.json             ← 本批次的元数据
 
 | 命令 | 用途 |
 |---|---|
-| `lms2notes login` | 从浏览器导出登录态（或 `--cookie-file` 导入 cookies.txt） |
+| `lms2notes login [--mode profile\|copy\|file]` | 导出登录态（默认专用浏览器窗口，不关你的浏览器） |
+| `lms2notes courses [--json]` | 列出「我选的课程」与课程 ID |
 | `lms2notes --course ID list [--json]` | 列出回放课（序号/标题/时间） |
 | `lms2notes --course ID download --only 1-3 --out downloads` | 只下载（`--both` 连教室画面一起下） |
 | `lms2notes --course ID all --only 1,3-5` | 全自动：下载 + 转写 + 对照稿 |
+| `lms2notes --course ID all --new-only` | 只处理还没有输出的讲次（增量更新） |
 | `lms2notes transcribe 视频.mp4 …` | **自己手动下载的视频**也能处理，不需要登录 |
 | `lms2notes align` | 只重建 Markdown（复用缓存，不重跑转写/OCR） |
-| `lms2notes doctor` | 环境自检（ffmpeg / 依赖 / 登录态） |
+| `lms2notes doctor` | 环境自检（ffmpeg / 依赖 / 登录态 / 设备） |
 | `lms2notes gui` | 打开图形界面（等价于 `lms2notes-gui`） |
+
+**处理精度相关参数**（全局，放在子命令前）：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--frame-interval` | `5.0` | 抽帧间隔秒；调小到 `1.5~2` 可提高翻页识别精度 |
+| `--dup-threshold` | `6` | 帧去重灵敏度，越大越宽松（同一页不会被拆多页） |
+| `--chunk-seconds` | `300` | 音频分块秒数；越短越稳但更慢 |
+| `--device` | `auto` | 转写设备：`auto/cpu/cuda/mps`（有 GPU 可快数倍） |
+| `--export-slides` | 关 | 额外把每页幻灯片导出成图片到 `<out>/slides/` |
+| `--no-refine` | 关（即默认开） | 关闭翻页边界局部细扫，换取速度 |
 
 ## 图形界面
 

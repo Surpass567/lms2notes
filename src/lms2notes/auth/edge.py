@@ -114,6 +114,142 @@ def _launch(browser: str, profile: Path, port: int, log: Log) -> subprocess.Pope
     raise AuthError("浏览器调试端口未就绪（可能被安全软件拦截）")
 
 
+def login_with_dedicated_profile(
+    cookies_file: Path,
+    domain_suffixes: Sequence[str] = ("xjtu.edu.cn",),
+    *,
+    browser: str = "edge",
+    port: int = 9222,
+    url: str = "https://lms.xjtu.edu.cn",
+    timeout: float = 300.0,
+    keep_open: bool = True,
+    log: Optional[Log] = None,
+) -> List[Cookie]:
+    """推荐方式：用**专用配置目录**正常启动浏览器，让用户在里面登录，再从 CDP 读 Cookie。
+
+    相比「杀掉浏览器 → 复制配置 → 用副本启动」：
+    * 不会关掉用户正在用的浏览器和标签页；
+    * Cookie 由**同一个浏览器实例**自行解密（Edge 136+ 的 app-bound 加密 v20 下，
+      复制出来的配置目录可能直接失效甚至被清空）；
+    * 只需要普通启动，不依赖 DETACHED_PROCESS（容易被安全软件拦）。
+
+    浏览器会留在前台让你手动登录（比如扫码 / 密码 + 二次验证），
+    本函数轮询直到检测到登录态，或超时。
+    """
+    if sys.platform != "win32":
+        raise AuthError("自动导出登录态仅支持 Windows；其它平台请用 --cookie-file 导入。")
+    if browser not in BROWSERS:
+        raise AuthError(f"不支持的浏览器：{browser}（可选 {', '.join(BROWSERS)}）")
+    say: Log = log or (lambda m: None)
+
+    profile = cookies_file.parent / f"{browser}-profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    exe = _find_exe(browser)
+    args = [
+        exe,
+        f"--remote-debugging-port={port}",
+        "--remote-allow-origins=*",
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        url,
+    ]
+    say(f"启动专用浏览器配置：{profile}")
+    say("请在打开的窗口里完成登录（扫码/密码），脚本会自检测到登录态…")
+    proc = subprocess.Popen(args)
+
+    deadline = time.time() + timeout
+    last_hint = 0.0
+    cookies: List[Cookie] = []
+    try:
+        _wait_cdp(port, timeout=60)
+        while time.time() < deadline:
+            time.sleep(3)
+            try:
+                raw = _get_all_cookies(port)
+            except Exception as exc:  # noqa: BLE001 - 窗口可能还在加载
+                if time.time() - last_hint > 20:
+                    say(f"（等待中：{type(exc).__name__}）")
+                    last_hint = time.time()
+                continue
+            picked = [c for c in raw if any(str(c.get("domain", "")).endswith(s) for s in domain_suffixes)]
+            if _looks_logged_in(picked):
+                verdict = _verify_cookies(picked, url.rsplit("/course/", 1)[0] or url)
+                if verdict is False:
+                    if time.time() - last_hint > 20:
+                        say("还没登录成功（接口返回 401），请在窗口里完成登录…")
+                        last_hint = time.time()
+                    continue
+                cookies = picked
+                say(f"检测到登录态：{len(picked)} 条 Cookie"
+                    + ("（已通过接口验证）" if verdict else "（接口不支持验证，按 Cookie 判断）"))
+                break
+        else:
+            raise AuthError(
+                f"等待登录超时（{int(timeout)} 秒）。可在窗口里登录后重试，"
+                "或先用浏览器扩展导出 cookies.txt 再 --cookie-file 导入。"
+            )
+    finally:
+        if keep_open:
+            say("浏览器保持打开；确认无误后可自行关闭。")
+        else:
+            with suppress(Exception):
+                proc.terminate()
+
+    save_cookies(cookies, cookies_file)
+    return cookies
+
+
+def _looks_logged_in(cookies: Sequence[Cookie]) -> bool:
+    """出现任一「会话类」Cookie 就认为可能已登录（还要再做服务端验证）。"""
+    names = {str(c.get("name", "")) for c in cookies}
+    return any(n in names for n in ("session", "SESSION", "JSESSIONID", "role_token", "TGC"))
+
+
+def _verify_cookies(cookies: Sequence[Cookie], lms_base: str, timeout: float = 15.0) -> Optional[bool]:
+    """用登录态真打一个需要鉴权的接口。
+
+    返回 True=已验证可用；False=明确无效（401）；None=无法判断（接口不存在/网络问题）。
+    仅凭 Cookie 名字判断容易把「登录页的 SESSION」当成成功，所以加这一步。
+    """
+    if not cookies:
+        return False
+    try:
+        import requests
+
+        session = requests.Session()
+        for c in cookies:
+            try:
+                session.cookies.set(str(c["name"]), str(c.get("value", "")),
+                                    domain=str(c.get("domain", "")) or None,
+                                    path=str(c.get("path", "/")) or "/")
+            except Exception:  # noqa: BLE001
+                continue
+        resp = session.get(f"{lms_base}/api/my-courses", timeout=timeout,
+                           headers={"Accept": "application/json, text/plain, */*"})
+        if resp.status_code == 200:
+            return True
+        if resp.status_code == 401:
+            return False
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _wait_cdp(port: int, timeout: float = 60.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=3).read()
+            return
+        except Exception:  # noqa: BLE001
+            time.sleep(1)
+    raise AuthError(
+        "浏览器调试端口未就绪：可能被安全软件/策略拦截。"
+        "可换 --port 9333，或用 --mode copy / --cookie-file 兜底。"
+    )
+
+
 def _get_all_cookies(port: int) -> List[Cookie]:
     try:
         import websocket  # type: ignore

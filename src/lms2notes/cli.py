@@ -14,8 +14,18 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+import requests
+
 from . import __version__
-from .auth import build_session, expired, import_cookies_file, load_cookies, login_via_browser, summarize
+from .auth import (
+    build_session,
+    expired,
+    import_cookies_file,
+    load_cookies,
+    login_via_browser,
+    login_with_dedicated_profile,
+    summarize,
+)
 from .config import Settings
 from .download import download as download_track
 from .download import track_filename
@@ -43,15 +53,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--course", type=int, default=0, help="课程 ID（课程页 URL 里的数字）")
     p.add_argument("--provider", default="xjtu", help="平台实现（默认 xjtu）")
     p.add_argument("--fixes", help="术语纠错表 JSON（默认 <home>/fixes.json）")
+    # 处理参数（映射到 Settings，文档里提到的都在这里）
+    p.add_argument("--chunk-seconds", type=int, help="音频分块时长（默认 300 秒）")
+    p.add_argument("--frame-interval", type=float, help="抽帧间隔秒（默认 5.0，可设 1~2 提高翻页精度）")
+    p.add_argument("--dup-threshold", type=int, help="帧去重灵敏度（默认 6，越大越宽松）")
+    p.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], help="转写设备（默认 auto）")
+    p.add_argument("--export-slides", action="store_true", help="额外导出每页幻灯片图片到 <out>/slides/")
+    p.add_argument("--no-refine", action="store_true", help="关闭翻页边界局部细扫（更快）")
+    p.add_argument("--new-only", action="store_true", help="只处理还没有输出 Markdown 的讲次")
     sub = p.add_subparsers(dest="command", required=True)
 
     # login
     sp = sub.add_parser("login", help="导出/导入登录态")
+    sp.add_argument("--mode", choices=["profile", "copy", "file"], default="profile",
+                    help="profile=专用浏览器配置（推荐，不关你的浏览器）；copy=旧方案（会关浏览器）；file=导入 cookies")
     sp.add_argument("--browser", default="edge", choices=["edge", "chrome"])
     sp.add_argument("--port", type=int, default=9222)
-    sp.add_argument("--no-kill", action="store_true", help="不要结束已运行的浏览器（可能导致复制失败）")
+    sp.add_argument("--url", default="https://lms.xjtu.edu.cn", help="登录窗口打开的地址")
+    sp.add_argument("--timeout", type=float, default=300.0, help="等待登录的秒数")
+    sp.add_argument("--keep-open", action="store_true", help="导出后不关闭专用浏览器窗口")
+    sp.add_argument("--no-kill", action="store_true", help="copy 模式下不要结束已运行的浏览器")
     sp.add_argument("--cookie-file", help="导入已有 cookies（JSON 列表或 Netscape cookies.txt）")
     sp.add_argument("--domain", default="xjtu.edu.cn", help="只保留该域名后缀的 Cookie")
+
+    # courses
+    sp = sub.add_parser("courses", help="列出「我选的课程」及其课程 ID（不用自己找 URL）")
+    sp.add_argument("--json", action="store_true")
 
     # list
     sp = sub.add_parser("list", help="列出课程里的回放课")
@@ -120,7 +147,14 @@ def make_settings(args: argparse.Namespace) -> Settings:
         "course_id": int(getattr(args, "course", 0) or 0),
         "keep_frames": bool(getattr(args, "keep_frames", False)),
         "fixes_file": str(getattr(args, "fixes", "") or ""),
+        "export_slides": bool(getattr(args, "export_slides", False)),
+        "refine_boundaries": not bool(getattr(args, "no_refine", False)),
     }
+    for key, attr in (("chunk_seconds", "chunk_seconds"), ("frame_interval", "frame_interval"),
+                      ("dup_threshold", "dup_threshold"), ("device", "device")):
+        value = getattr(args, attr, None)
+        if value is not None:
+            overrides[key] = value
     home = Path(args.home).expanduser().resolve() if args.home else None
     return Settings.load(home=home, overrides=overrides)
 
@@ -137,20 +171,98 @@ def make_provider(settings: Settings, provider_name: str):
 # ---------------------------------------------------------------- 命令
 def cmd_login(args: argparse.Namespace) -> int:
     settings = make_settings(args)
-    if args.cookie_file:
+    if args.mode == "file" or args.cookie_file:
+        if not args.cookie_file:
+            log.error("--mode file 需要同时给 --cookie-file cookies.txt")
+            return EXIT_USAGE
         cookies = import_cookies_file(Path(args.cookie_file).expanduser(), settings.cookies_file)
         log.info("已导入登录态：%s → %s", summarize(cookies), settings.cookies_file)
         return EXIT_OK
-    cookies = login_via_browser(
-        settings.cookies_file,
-        domain_suffixes=(args.domain,),
-        browser=args.browser,
-        port=args.port,
-        kill=not args.no_kill,
-        log=lambda msg: log.info("%s", msg),
-    )
+
+    if args.mode == "copy":
+        cookies = login_via_browser(
+            settings.cookies_file,
+            domain_suffixes=(args.domain,),
+            browser=args.browser,
+            port=args.port,
+            kill=not args.no_kill,
+            log=lambda msg: log.info("%s", msg),
+        )
+    else:
+        cookies = login_with_dedicated_profile(
+            settings.cookies_file,
+            domain_suffixes=(args.domain,),
+            browser=args.browser,
+            port=args.port,
+            url=args.url,
+            timeout=args.timeout,
+            keep_open=args.keep_open,
+            log=lambda msg: log.info("%s", msg),
+        )
     log.info("登录态已保存：%s", summarize(cookies))
     log.info("文件：%s", settings.cookies_file)
+    return EXIT_OK
+
+
+def _parse_course_list(payload: object) -> List[Dict[str, object]]:
+    """兼容几种常见返回结构，抽出 [{id, name, ...}]。"""
+    raw = payload
+    if isinstance(raw, dict):
+        for key in ("courses", "data", "items", "list"):
+            if isinstance(raw.get(key), (list, dict)):
+                raw = raw[key]
+                break
+    if isinstance(raw, dict):
+        raw = [{"id": k, "name": v} for k, v in raw.items() if str(k).isdigit()]
+    out: List[Dict[str, object]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        cid = item.get("id") or item.get("course_id") or item.get("courseId")
+        name = item.get("name") or item.get("title") or item.get("course_name") or ""
+        try:
+            out.append({"id": int(cid), "name": str(name)})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def cmd_courses(args: argparse.Namespace) -> int:
+    settings = make_settings(args)
+    cookies = load_cookies(settings.cookies_file)
+    session = build_session(cookies, settings.user_agent, settings.timeout)
+    candidates = ["/api/my-courses", "/api/courses/mine", "/api/courses?role=student"]
+    payload = None
+    for path in candidates:
+        try:
+            resp = session.get(settings.lms_base + path,
+                               headers={"Accept": "application/json, text/plain, */*"})
+        except requests.RequestException as exc:
+            log.warning("请求 %s 失败：%s", path, exc)
+            continue
+        if resp.status_code == 401:
+            raise AuthError("登录态无效（HTTP 401），请重新 login。")
+        if resp.status_code == 200:
+            try:
+                payload = resp.json()
+                break
+            except ValueError:
+                continue
+    if payload is None:
+        raise ProviderError(
+            "没有找到可用的「我的课程」接口。请直接用课程页 URL 里的数字：" 
+            "lms.xjtu.edu.cn/course/<课程ID>/index → --course <课程ID>"
+        )
+    courses = _parse_course_list(payload)
+    if not courses:
+        raise ProviderError("接口返回里没有解析到课程，请用 --course <课程ID> 手动指定。")
+    if args.json:
+        print(json.dumps(courses, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    print(f"共 {len(courses)} 门课：\n")
+    for c in courses:
+        print(f"  {c['id']:<8} {c['name']}")
+    print("\n下一步：lms2notes --course <上面的 ID> list")
     return EXIT_OK
 
 
@@ -218,21 +330,45 @@ def cmd_all(args: argparse.Namespace) -> int:
 
     printer = ProgressPrinter()
     pipeline = Pipeline(settings, provider, on_stage=printer)
+    manifest_path = out / "manifest.json"
     manifest: List[Dict[str, object]] = []
+    if manifest_path.exists():  # 合并历史，不覆盖
+        try:
+            old = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(old, list):
+                manifest = [x for x in old if isinstance(x, dict)]
+        except (json.JSONDecodeError, OSError):
+            manifest = []
+    by_id = {str(x.get("lesson_id")): x for x in manifest if x.get("lesson_id")}
+
+    skipped = 0
     for lesson in lessons:
+        if args.new_only and _already_done(out, lesson):
+            print(f"[{lesson.index:02d}] 已有输出，跳过（--new-only）")
+            skipped += 1
+            continue
         print(f"\n=== [{lesson.index:02d}] {lesson.title}")
         video = pipeline.fetch_lesson(lesson, video_dir)
         arts = pipeline.process_video(video, lesson.title, out_dir=out, force=args.force)
-        manifest.append({
+        by_id[str(lesson.lesson_id)] = {
             "index": lesson.index, "lesson_id": lesson.lesson_id, "title": lesson.title,
             "video": str(video), "aligned": str(arts.aligned_md), "transcript": str(arts.transcript_md),
             "slides": arts.slides, "sentences": arts.sentences,
-        })
+        }
         print("   " + arts.summary())
 
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n输出目录：{out}")
+    merged = list(by_id.values())
+    manifest_path.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n输出目录：{out}（共 {len(merged)} 讲有记录，本次跳过 {skipped} 讲）")
     return EXIT_OK
+
+
+def _already_done(out: Path, lesson: Lesson) -> bool:
+    """该讲次是否已经生成过对照稿（按 slug 匹配文件名）。"""
+    from .download import lesson_slug
+
+    slug = lesson_slug(lesson)
+    return any(out.glob(f"{slug}*_PPT对照.md"))
 
 
 def cmd_transcribe(args: argparse.Namespace) -> int:
@@ -345,8 +481,9 @@ def cmd_gui(_args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- 入口
 HANDLERS = {
-    "login": cmd_login, "list": cmd_list, "download": cmd_download, "all": cmd_all,
-    "transcribe": cmd_transcribe, "align": cmd_align, "doctor": cmd_doctor, "gui": cmd_gui,
+    "login": cmd_login, "list": cmd_list, "courses": cmd_courses, "download": cmd_download,
+    "all": cmd_all, "transcribe": cmd_transcribe, "align": cmd_align, "doctor": cmd_doctor,
+    "gui": cmd_gui,
 }
 
 

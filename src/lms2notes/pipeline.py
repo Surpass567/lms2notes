@@ -155,6 +155,26 @@ class Pipeline:
 
         # 4) 抽帧 + 去重 + OCR
         slides = self._slides(video, work, force=force)
+        # 4b) 翻页边界局部细扫（把 ±interval 的精度提到亚秒级）
+        if self.settings.refine_boundaries and len(slides) > 1:
+            self._emit("细化翻页边界", 0.0, f"{len(slides)} 页")
+            for i, slide in enumerate(slides):
+                if i == 0 or slide.start <= 0:
+                    continue
+                refined = media.refine_boundary(
+                    video, slide.start, self.settings.frame_interval, self.settings,
+                    threshold=self.settings.dup_threshold,
+                )
+                if refined < slide.start:
+                    slide.start = round(refined, 2)
+                self._emit("细化翻页边界", (i + 1) / len(slides), f"{i + 1}/{len(slides)}")
+            slides.sort(key=lambda s: s.start)
+            for i, slide in enumerate(slides, 1):
+                slide.index = i
+        # 4c) 导出每页幻灯片图片
+        if self.settings.export_slides:
+            count = self._export_slides(work, out_dir)
+            self._emit("导出幻灯片图片", 1.0, f"{count} 张")
         arts.slides = len(slides)
 
         # 5) 对齐 + 渲染
@@ -194,6 +214,19 @@ class Pipeline:
             for item in chunks
         ]
 
+    def _export_slides(self, work: Path, out_dir: Path) -> int:
+        """把保留下来的幻灯片帧复制到输出目录 ``slides/``。"""
+        src_dir = work / "slides_export"
+        if not src_dir.exists():
+            return 0
+        dst = out_dir / "slides"
+        dst.mkdir(parents=True, exist_ok=True)
+        count = 0
+        for f in sorted(src_dir.glob("slide_*.jpg")):
+            shutil.copyfile(f, dst / f.name)
+            count += 1
+        return count
+
     def _slides(self, video: Path, work: Path, *, force: bool) -> List[Slide]:
         """抽帧 → 去重 → OCR → 幻灯片列表（带缓存）。"""
         ocr_json = work / "ocr.json"
@@ -204,13 +237,23 @@ class Pipeline:
             ocr_results = _read_json_list(ocr_json)
             keep = [int(x) for x in (_read_json(keep_json) or [])]
             self._emit("幻灯片识别（缓存）", 1.0, f"{len(keep)} 页")
+            if self.settings.export_slides:
+                frames = []
         else:
             frames = media.extract_frames(video, frames_dir, self.settings)
             self._emit("帧去重", 0.0, f"{len(frames)} 帧")
             keep = media.dedupe_frames(
                 frames, self.settings.dup_threshold,
+                crop_borders=self.settings.crop_hash,
                 progress=lambda d, t: self._emit("帧去重", d / max(1, t), f"{d}/{t}"),
             )
+            if self.settings.export_slides:
+                export_dir = work / "slides_export"
+                for old in export_dir.glob("slide_*.jpg"):
+                    old.unlink(missing_ok=True)
+                export_dir.mkdir(parents=True, exist_ok=True)
+                for n, idx in enumerate(keep, 1):
+                    shutil.copyfile(frames[idx], export_dir / f"slide_{n:03d}.jpg")
             kept_paths = [frames[i] for i in keep]
             ocr_results = ocr_mod.recognize_frames(
                 kept_paths, self.settings,

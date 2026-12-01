@@ -295,18 +295,18 @@ class App:
             self._log(f"打不开目录：{exc}")
 
     def _login(self) -> None:
-        self._log("准备用浏览器导出登录态……（会关闭一次 Edge，完成后再打开即可）")
+        self._log("正在打开专用浏览器窗口……请在弹出的窗口里完成登录（不影响你正在用的浏览器）")
         self._set_running(True)
         threading.Thread(target=self._worker_login, daemon=True).start()
 
     def _worker_login(self) -> None:
         try:
-            from .auth import login_via_browser
+            from .auth import login_with_dedicated_profile
 
-            cookies = login_via_browser(
+            cookies = login_with_dedicated_profile(
                 self.settings.cookies_file,
                 browser="edge",
-                kill=True,
+                keep_open=True,
                 log=lambda m: self.queue.put(("log", m)),
             )
             self.queue.put(("log", f"登录态已保存：{len(cookies)} 条 Cookie"))

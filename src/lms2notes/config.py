@@ -101,9 +101,28 @@ class Settings:
     keep_frames: bool = False
     jobs: int = 1
     fixes_file: str = ""  # 术语纠错表（默认 <home>/fixes.json）
+    device: str = "auto"  # auto | cpu | cuda | mps
+    refine_boundaries: bool = True  # 翻页边界做局部细扫
+    export_slides: bool = False  # 把每页幻灯片导出为图片
+    crop_hash: bool = True  # 感知哈希前裁掉固定水印区域
 
     def resolved_fixes_file(self) -> str:
         return self.fixes_file or str(self.home / "fixes.json")
+
+    def resolved_device(self) -> str:
+        """``auto`` 时探测可用的加速设备。"""
+        if self.device and self.device != "auto":
+            return self.device
+        try:
+            import torch  # type: ignore
+
+            if torch.cuda.is_available():
+                return "cuda"
+            if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+                return "mps"
+        except Exception:  # noqa: BLE001 - 没装 torch 就是 CPU
+            pass
+        return "cpu"
 
     # ---- 派生路径 ----
     @property

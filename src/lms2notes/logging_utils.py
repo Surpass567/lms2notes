@@ -39,12 +39,25 @@ def setup_logging(verbose: bool = False, logfile: Optional[Path] = None) -> None
 
 
 class ProgressPrinter:
-    """把进度回调打到控制台（CLI 用）。"""
+    """把进度回调打到控制台（CLI 用）。
 
-    def __init__(self) -> None:
+    非 TTY（重定向到文件、CI、GUI 捕获）时按 5% 降频，
+    否则每 0.1% 一行会把日志撑到几百 KB。
+    """
+
+    def __init__(self, step: float = 0.05) -> None:
         self._last = ""
+        self._last_pct = -1
+        self._is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+        self._step = step
 
     def __call__(self, stage: str, ratio: Optional[float], info: str = "") -> None:
+        if ratio is not None and not self._is_tty:
+            pct = int(max(0.0, min(1.0, ratio)) * 100)
+            bucket = int(pct // (self._step * 100))
+            if bucket == self._last_pct and pct < 100:
+                return
+            self._last_pct = bucket
         bar = ""
         if ratio is not None:
             filled = int(max(0.0, min(1.0, ratio)) * 20)

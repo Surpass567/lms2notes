@@ -11,7 +11,7 @@ from .cookies import (
     save_cookies,
     summarize,
 )
-from .edge import capture_cookies, login_via_browser
+from .edge import capture_cookies, login_via_browser, login_with_dedicated_profile
 
 __all__ = [
     "build_session",
@@ -20,6 +20,7 @@ __all__ = [
     "import_cookies_file",
     "load_cookies",
     "login_via_browser",
+    "login_with_dedicated_profile",
     "parse_netscape_cookies",
     "save_cookies",
     "summarize",

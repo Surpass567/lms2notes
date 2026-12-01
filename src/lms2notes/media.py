@@ -111,11 +111,13 @@ def dedupe_frames(
     frames: Sequence[Path],
     threshold: int = 6,
     *,
+    crop_borders: bool = True,
     progress: Optional[Callable[[int, int], None]] = None,
 ) -> List[int]:
     """用 32×32 缩略图的二值哈希去重，返回保留下来的帧下标（0 基）。
 
-    返回下标而不是路径，便于与抽帧间隔一起还原每页幻灯片的出现时刻。
+    ``crop_borders`` 会先裁掉上下边缘：录播画面顶部是录制时间戳、
+    底部常有教室编号水印，鼠标一动也会改哈希——不裁的话同一页会被判成多页。
     """
     try:
         import cv2  # type: ignore
@@ -129,6 +131,9 @@ def dedupe_frames(
         img = _imread_gray(path, cv2, np)
         if img is None:
             continue
+        if crop_borders:
+            h, w = img.shape[:2]
+            img = img[int(h * 0.08): int(h * 0.92), int(w * 0.03): int(w * 0.97)]
         small = cv2.resize(img, (32, 32))
         _, th = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         bits = (th > 127).flatten()
@@ -139,6 +144,60 @@ def dedupe_frames(
             progress(i + 1, len(frames))
     log.info("去重后保留 %d/%d 帧（约等于幻灯片页数）", len(keep), len(frames))
     return keep
+
+
+def refine_boundary(
+    video: Path,
+    coarse_time: float,
+    window: float,
+    settings: Settings,
+    *,
+    fps: float = 8.0,
+    threshold: int = 6,
+) -> float:
+    """在粗扫得到的翻页时刻附近**局部细扫**，把边界精度从 ±interval 提到 ±0.15s。
+
+    做法：以 ``coarse_time`` 为中心截一小段视频，按较高帧率抽帧，
+    与“上一页”的哈希比较，取第一帧明显不同的时刻。
+    """
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+    except ImportError:  # pragma: no cover
+        return coarse_time
+
+    start = max(0.0, coarse_time - window)
+    tmp = settings.work_dir / "_refine"
+    tmp.mkdir(parents=True, exist_ok=True)
+    for old in tmp.glob("r_*.jpg"):
+        old.unlink(missing_ok=True)
+    pattern = tmp / "r_%04d.jpg"
+    _run([
+        settings.ffmpeg_path(), "-y", "-ss", f"{start:.2f}", "-t", f"{window * 2:.2f}",
+        "-i", video, "-vf", f"fps={fps},scale=640:-2", pattern,
+    ])
+    frames = sorted(tmp.glob("r_*.jpg"))
+    if not frames:
+        return coarse_time
+
+    def bits_of(p: Path):
+        img = _imread_gray(p, cv2, np)
+        if img is None:
+            return None
+        small = cv2.resize(img, (32, 32))
+        _, th = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        return (th > 127).flatten()
+
+    base = bits_of(frames[0])
+    if base is None:
+        return coarse_time
+    for i, frame in enumerate(frames[1:], 1):
+        cur = bits_of(frame)
+        if cur is None:
+            continue
+        if int(np.count_nonzero(cur != base)) >= threshold:
+            return min(start + i / fps, coarse_time + window)
+    return coarse_time
 
 
 def _imread_gray(path: Path, cv2, np):

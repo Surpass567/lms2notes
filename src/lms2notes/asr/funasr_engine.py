@@ -38,6 +38,7 @@ def transcribe_chunks(
         ) from exc
 
     chunk_sec = int(chunk_seconds or settings.chunk_seconds)
+    device = settings.resolved_device()
     cached = _load_cache(cache_path) if not force else {}
     results: List[ChunkResult] = []
 
@@ -47,12 +48,12 @@ def transcribe_chunks(
     def ensure_models():
         nonlocal model, model_no_vad
         if model is None:
-            log.info("加载 FunASR 模型（%s），首次会下载模型…", settings.asr_model)
+            log.info("加载 FunASR 模型（%s，device=%s），首次会下载模型…", settings.asr_model, device)
             common = {
                 "model": settings.asr_model,
                 "punc_model": settings.asr_punc,
                 "disable_update": True,
-                "device": "cpu",
+                "device": device,
             }
             model = AutoModel(vad_model=settings.asr_vad, **common)
             model_no_vad = AutoModel(**common)
@@ -69,11 +70,16 @@ def transcribe_chunks(
 
         main_model, fallback_model = ensure_models()
         text = ""
+        sentences: List[Dict[str, object]] = []
         for attempt in (0, 1):
             try:
                 engine = main_model if attempt == 0 else fallback_model
-                res = engine.generate(input=str(chunk), batch_size_s=300)
-                text = (res[0].get("text") if res else "") or ""
+                # sentence_timestamp=True：让 FunASR 直接给句级时间戳（比"块内均分"准得多）
+                res = engine.generate(input=str(chunk), batch_size_s=300,
+                                      sentence_timestamp=True)
+                item0 = res[0] if res else {}
+                text = (item0.get("text") or "") or ""
+                sentences = _clean_sentence_info(item0.get("sentence_info") or [])
                 break
             except Exception as exc:  # noqa: BLE001 - FunASR 内部异常类型不稳定
                 if attempt == 0:
@@ -82,16 +88,40 @@ def transcribe_chunks(
                 else:
                     log.warning("[%s] 解码失败，跳过：%s", key, str(exc)[:120])
                     text = ""
+                    sentences = []
 
-        item: ChunkResult = {"chunk": key, "offset_ms": offset_ms, "text": text}
+        item: ChunkResult = {
+            "chunk": key, "offset_ms": offset_ms, "text": text, "sentences": sentences,
+        }
         results.append(item)
         cached[key] = item
         _dump_cache(cache_path, cached)
+        detail = f"{len(text)} 字"
+        if sentences:
+            detail += f" / {len(sentences)} 句（带时间戳）"
         if progress:
-            progress(i + 1, len(chunks), f"{key} → {len(text)} 字")
+            progress(i + 1, len(chunks), f"{key} → {detail}")
 
     log.info("转写完成：%d 段", len(results))
     return results
+
+
+def _clean_sentence_info(raw: object) -> List[Dict[str, object]]:
+    """把 FunASR 的 sentence_info 规范成 [{text,start,end}]（毫秒，块内相对）。"""
+    out: List[Dict[str, object]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start = int(item.get("start") or 0)
+            end = int(item.get("end") or start)
+        except (TypeError, ValueError):
+            continue
+        out.append({"text": text, "start": start, "end": end})
+    return out
 
 
 def _load_cache(path: Path) -> Dict[str, ChunkResult]:

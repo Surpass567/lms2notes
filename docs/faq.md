@@ -12,24 +12,34 @@ Cookie 会过期（本工具导出的会话 Cookie 通常只有一天左右有�
 lms2notes login
 ```
 
+### `login` 会关掉我的浏览器吗？
+
+**默认不会。** 默认模式 `--mode profile` 用**独立配置目录**另开一个浏览器窗口
+（`~/.lms2notes/edge-profile`），你在这个窗口里登录，脚本从调试端口读 Cookie，
+**完全不碰你正在用的浏览器**。
+
+只有显式 `--mode copy`（旧方案）才会 `taskkill` 结束浏览器。历史原因：早期做法是复制你的
+配置目录再启动副本，但 Edge 136+ 的 app-bound 加密（v20）下复制出来的 Cookie 会失效甚至被清空，
+所以改成了专用配置方案。
+
 ### `login` 之后还是掉到登录页
 
-Edge 被强制结束后，登录态可能还在 `Cookies-wal`（写前日志）里没合并回主库。
-本工具已经把 `Cookies` / `Cookies-wal` / `Cookies-journal` 三个文件一起复制。
-如果你用的是自己写的脚本，只复制了 `Cookies`，就会出现“第一次成功、第二次失效”。
+1. 确认专用窗口里真的登录成功（能看到课程页）；
+2. 有些安全软件会拦调试端口 → 换端口 `--port 9333`；
+3. 兜底：用浏览器扩展（如 “Get cookies.txt LOCALLY”）导出 `cookies.txt`，然后
+   `lms2notes login --mode file --cookie-file cookies.txt`。
 
-### 不想关浏览器
+### 报“无权限访问（HTTP 403）”
 
-两种办法：
+**这不是登录过期。** 403 表示当前账号没有这门课的权限，通常是课程 ID 填错了
+（填了别人的课、或不是自己选的课）。用 `lms2notes courses` 看自己有哪些课及其 ID。
 
-1. 用浏览器扩展（如 “Get cookies.txt LOCALLY”）导出 `cookies.txt`，然后
-   `lms2notes login --cookie-file cookies.txt`；
-2. 直接在已登录的浏览器里手动下载视频，再用 `lms2notes transcribe xxx.mp4`（完全不需要登录）。
+> 0.1.2 起 401 与 403 已分开提示：401 才让你重新登录。
 
 ### macOS / Linux 能用吗
 
-下载与处理都能用；**只有“从浏览器自动导出登录态”这一步限 Windows**（依赖 Windows 的进程与注册表行为）。
-其它平台请用 `--cookie-file`。
+下载与处理都能用；**只有“从浏览器自动导出登录态”这一步限 Windows**（依赖 Windows 的进程与
+调试端口行为）。其它平台请用 `--mode file --cookie-file cookies.txt`。
 
 ## 下载
 
@@ -85,18 +95,25 @@ FunASR 对超长音频（>10 分钟）内部 VAD 分段会让结果明显变碎�
 
 ### 幻灯片页数不对（太多或太少）
 
-抽帧去重靠**感知哈希**，阈值 `dup_threshold`（默认 6）控制灵敏度：
+抽帧去重靠**感知哈希**，阈值 `dup_threshold`（默认 6）控制灵敏度；0.1.2 起会先**裁掉上下边缘**
+再算哈希（录播顶部是时间戳、底部有教室编号，不裁会把同一页判成多页）。
 
 | 现象 | 调整 |
 |---|---|
-| 同一页被拆成好几页（动画/移动鼠标导致） | 调大 `dup_threshold`（更宽松） |
-| 翻页太快，漏掉某些页 | 调小 `--frame-interval`（如 3 秒） |
+| 同一页被拆成好几页（动画/水印/鼠标） | 调大 `--dup-threshold`（更宽松） |
+| 翻页太快，漏掉某些页 | 调小 `--frame-interval`（如 `1.5`） |
+| 想更快的批处理 | `--no-refine`（关闭翻页边界细扫） |
 
-配置项在 `~/.lms2notes/config.json`：
+### 翻页时刻不准，话被归到上一页
 
-```json
-{ "frame_interval": 3.0, "dup_threshold": 8 }
-```
+0.1.2 起默认做**边界细扫**：先按粗间隔抽帧找到大致翻页点，再在该点附近按 8 fps 局部细扫，
+把边界精度从 ±`frame_interval` 提到约 **±0.13 秒**。仍不准时把 `--frame-interval` 调到 `1.5~2`。
+
+### 句子时间戳准不准
+
+0.1.2 起优先使用 FunASR 的**句级时间戳**（`sentence_timestamp=True`），误差亚秒级；
+只有在某块没有时间戳或覆盖率明显不足（<75%）时，才退回“块内按句数均分”的估算。
+旧缓存（`asr.json` 里没有 `sentences` 字段）会走均分，`--force` 重跑即可获得精确时间。
 
 ### 某一页 PPT 没有文字
 

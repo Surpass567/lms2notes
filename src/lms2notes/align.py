@@ -44,6 +44,26 @@ def split_sentences(text: str, max_len: int = 60) -> List[str]:
     return out
 
 
+def _sentence_info_ok(sentences: Sequence[Dict[str, object]], text: str) -> bool:
+    """判断转写给出的句级时间戳是否可信（覆盖率足够、时间单调）。"""
+    if not sentences:
+        return False
+    covered = sum(len(str(s.get("text") or "")) for s in sentences)
+    total = len((text or "").strip())
+    if not total or covered < total * 0.75:
+        return False
+    prev = -1
+    for s in sentences:
+        try:
+            start = int(s.get("start") or 0)
+        except (TypeError, ValueError):
+            return False
+        if start < prev:
+            return False
+        prev = start
+    return True
+
+
 def sentences_from_chunks(
     chunks: Iterable[Dict[str, object]],
     *,
@@ -52,17 +72,27 @@ def sentences_from_chunks(
 ) -> List[Sentence]:
     """把分块转写结果摊平成带全局时间的句子列表。
 
-    分块只给出“块起点”，块内没有逐句时间——因此按句数与块时长**均分**估计，
-    这是刻意的取舍：PPT 通常停留数十秒到数分钟，均分误差远小于一页 PPT 的时长。
+    优先使用 FunASR 的**句级时间戳**（``sentence_info``，误差亚秒级）；
+    只有在该块没有时间戳或明显不可信时，才退回“块内按句数均分”的估算。
     """
     out: List[Sentence] = []
     for item in chunks:
         offset = float(item.get("offset_ms") or 0) / 1000.0
-        pieces = split_sentences(str(item.get("text") or ""), max_len=max_len)
+        raw_sents = item.get("sentences") or []
+        text = str(item.get("text") or "")
+        if isinstance(raw_sents, list) and _sentence_info_ok(raw_sents, text):
+            for s in raw_sents:
+                start = offset + float(s.get("start") or 0) / 1000.0
+                end = offset + float(s.get("end") or 0) / 1000.0
+                piece = str(s.get("text") or "").strip()
+                if piece:
+                    out.append(Sentence(start=round(start, 2), end=round(max(end, start), 2), text=piece))
+            continue
+
+        pieces = split_sentences(text, max_len=max_len)
         if not pieces:
             continue
-        span = float(chunk_seconds)
-        step = span / max(1, len(pieces))
+        step = float(chunk_seconds) / max(1, len(pieces))
         for i, piece in enumerate(pieces):
             start = offset + i * step
             out.append(Sentence(start=round(start, 2), end=round(start + step, 2), text=piece))

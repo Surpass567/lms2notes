@@ -6,9 +6,45 @@
 ## [Unreleased]
 
 ### 计划中
-- 逐句时间戳（用带时间戳的解码替换“块内均分”）
 - 输出 Word/PDF（复用 Markdown → docx）
 - 多学校 provider 适配
+- 多讲并发处理（`jobs` 目前仍是保留配置项）
+
+## [0.1.2] - 2026-12-01
+
+**来自真实用户代码评审的一轮修复**（感谢 [@Surpass567 的使用反馈](https://github.com/Surpass567/lms2notes/issues)）：
+上一版有三处会让新用户直接卡住，本版全部修掉。
+
+### 修复（阻断级）
+- **登录不再结束用户浏览器**：默认改为 `--mode profile`——用独立配置目录
+  （`~/.lms2notes/edge-profile`）另开一个窗口，你登录、脚本从 CDP 读 Cookie。
+  旧行为（`taskkill` + 复制配置 + DETACHED 启动）在 Edge 136+ 的 app-bound 加密（v20）下
+  会导致 Cookie 失效甚至被清空，且会关掉用户所有标签页。旧方案保留为 `--mode copy`。
+  GUI 的「登录」按钮同步切到新模式。
+- **403 不再被当成登录过期**：`401 → 重新登录`；`403 → “无权限访问该课程，检查课程 ID”`。
+  之前填错课程 ID 时会让人反复重登却永远失败。
+- **补齐文档里写过但没实现的参数**：`--chunk-seconds`、`--frame-interval`、
+  `--dup-threshold`、`--device`（文档曾让你们照着敲会报错，抱歉）。
+
+### 提升还原准确度
+- **句级时间戳**：转写改为请求 `sentence_timestamp=True`，句子时间来自 FunASR 真实时间戳
+  （亚秒级）；仅当覆盖率 <75% 或时间非单调时退回“块内均分”。旧缓存需 `--force` 重跑。
+- **翻页边界细扫**：粗扫后在每个翻页点附近按 8 fps 局部重扫，把页边界精度从
+  ±`frame_interval`（默认 5s）提到约 **±0.13s**；可用 `--no-refine` 关闭。
+- **去重先裁边**：算感知哈希前裁掉上下边缘（录播时间戳 / 教室水印 / 鼠标位置），
+  同一页不再被拆成多页（可用配置 `crop_hash=false` 关闭）。
+
+### 工程与体验
+- 新增 `lms2notes courses`：列出「我选的课程」与课程 ID，不用再手抠 URL。
+- 新增 `--new-only`：只处理还没有输出 Markdown 的讲次（增量更新）。
+- `manifest.json` 改为**按 lesson_id 合并**，不再每次覆盖、丢历史。
+- 进度日志在非 TTY 环境按 5% 降频（之前重定向到文件会写出几百 KB 的进度行）。
+- `--device` 支持 CUDA / MPS；`doctor` 显示实际解析到的设备与模型目录。
+- 新增 `--export-slides`：把每页幻灯片导出成 `<out>/slides/slide_NNN.jpg`。
+
+### 测试
+- 新增 15 个回归测试（句级时间戳优先/回退、403 vs 401、CLI 参数映射、
+  `--new-only` 判定、manifest 合并、device 解析），共 **74** 个离线单测。
 
 ## [0.1.1] - 2026-12-01
 
