@@ -92,10 +92,12 @@ def test_settings_load_uses_explicit_home(tmp_path) -> None:
     assert (tmp_path / "work").is_dir()
 
 
-def test_unwritable_explicit_home_raises_config_error() -> None:
-    bad = Path(os.environ.get("SYSTEMROOT", "C:/Windows")) / "System32" / "lms2notes-nope"
+def test_unwritable_explicit_home_raises_config_error(tmp_path) -> None:
+    # 用一个「文件」当目录：mkdir 必然失败，且 Windows/Linux 行为一致
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
     with pytest.raises(ConfigError):
-        Settings.load(home=bad)
+        Settings.load(home=blocker)
 
 
 def test_inject_ffmpeg_path_adds_dir(tmp_path, monkeypatch) -> None:
