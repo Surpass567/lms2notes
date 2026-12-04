@@ -138,6 +138,7 @@ def ensure_ffmpeg(target: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-zip", action="store_true")
+    ap.add_argument("--no-slim", action="store_true", help="跳过瘦身（默认会删头文件/测试/缓存）")
     args = ap.parse_args()
 
     ver = version()
@@ -170,6 +171,18 @@ def main() -> int:
     (out / "start-gui.bat").write_text(GUI_BAT, encoding="gbk", errors="replace")
     (out / "lms2notes.bat").write_text(START_BAT, encoding="gbk", errors="replace")
     (out / "README.txt").write_text(README, encoding="utf-8")
+
+    # 3.5) 瘦身：删头文件/静态库/测试/缓存，并移除推理用不到的四个大包
+    slim = ROOT / "packaging" / "slim_portable.py"
+    if slim.exists() and not args.no_slim:
+        print("[..] 瘦身中（删头文件/测试/缓存）")
+        subprocess.run([str(PY), str(slim), str(out)], check=False)
+        sp_dir = out / "runtime" / "python" / "Lib" / "site-packages"
+        for name in ("numba", "llvmlite", "sklearn", "sympy"):
+            target = sp_dir / name
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+                print(f"[del] {name}（推理不需要）")
 
     # 4) 冒烟：版本 + doctor（模拟启动脚本的环境）
     exe = out / "runtime" / "python" / "python.exe"
