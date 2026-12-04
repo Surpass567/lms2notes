@@ -9,15 +9,7 @@
 | 文件 | 大小 | 能做什么 | 适合谁 |
 |---|---|---|---|
 | `...-win64-lite.zip` | **约 23 MB** | **只下载**课程回放（电脑画面 / PPT 轨） | 只想把视频拿下来；或给别人转写 |
-| `...-win64-full-portable.zip.part01`–`part06` + `join-and-extract.bat` | **合计约 500 MB**（解压 ~1.3 GB） | 下载 **+** 语音转写 **+** PPT 文字识别 **+** PPT 对照稿；**内置 ffmpeg 与便携 Python** | 想要完整效果（推荐） |
-
-**full 版是分片发布的**（GitHub 上行带宽有限，497 MB 单文件容易断流重传）：
-
-1. 把 `part01`–`part06` 与 `join-and-extract.bat` 下到**同一个文件夹**；
-2. 双击 `join-and-extract.bat` —— 自动按顺序合并成 zip 并解压；
-3. 进解压出的目录，双击 `start-gui.bat`。
-
-> 不用脚本也可手动合并（cmd）：`copy /b part01+part02+part03+part04+part05+part06 out.zip`
+| `...-win64-full-portable.zip` | **约 500 MB**（解压 ~1.3 GB） | 下载 **+** 语音转写 **+** PPT 文字识别 **+** PPT 对照稿；**内置 ffmpeg 与便携 Python** | 想要完整效果（推荐） |
 
 > 两个包都**不含语音模型**。full 版首次转写会自动下载约 **1–2 GB** 模型到解压目录下的
 > `models\`，之后完全离线可用。所以第一次转写请留出时间与磁盘。
