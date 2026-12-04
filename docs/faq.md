@@ -162,3 +162,61 @@ RapidOCR 没有暴露 `__version__`，只是显示方式，不影响使用。
 ### 能处理多门课吗
 
 可以，`--course` 换个 ID 即可；缓存按 `<slug>` 分目录，互不干扰。
+
+## 新版思源学堂（lms-new）/ 自定义认证
+
+新版学堂（`lms-new.xjtu.edu.cn`）**不再用 Cookie**，而是把登录态放在请求头
+`x-session-id: V2-1-…` 里。用「Copy as cURL」一次拿全：
+
+1. 浏览器打开课程页 → F12 → Network → 随便点一个 `api/...` 请求 → 右键
+   **Copy → Copy as cURL (bash)**；
+2. 粘贴到 `req.txt`；
+3. 执行：
+
+```powershell
+lms2notes login --mode curl --curl-file req.txt
+lms2notes --lms-base https://lms-new.xjtu.edu.cn --course 33665 list
+```
+
+也可以把 `lms_base` 写进 `<home>/config.json` 固定下来：
+
+```json
+{ "lms_base": "https://lms-new.xjtu.edu.cn" }
+```
+
+工具默认会在 `lms.xjtu.edu.cn` 与 `lms-new.xjtu.edu.cn` 之间**自动探测**
+（`--no-probe-lms` 可关闭），成功切换会打 `WARNING` 提醒固定配置。
+
+## 明明成功却返回 exit code 1
+
+这是 torch/funasr 在 Windows 上退出清理阶段的偶发崩溃，产物其实完整。
+加 `--fast-exit` 可强制以正确退出码结束：
+
+```powershell
+lms2notes --fast-exit --course 33665 all --only 1
+```
+
+退出码含义见 [configuration.md](configuration.md#4-退出码)。
+
+## 日志刷屏 / 进度像卡死
+
+- 0.1.4 起默认关闭第三方 tqdm 进度条；只要告警用 `--quiet`；
+- 给脚本解析进度用 `--progress-json`（每行一个 JSON：`stage/ratio/info`）；
+- 抽帧与 OCR 会报「已处理/总数 + ETA」，不再长时间无反馈。
+
+## 幻灯片里混进时间戳 / 教室编号 / 校名
+
+内置水印正则已覆盖常见屏显（日期时间、`西二东-301-V`、`JIAOTONG UNIVERSITY`、开机项等）。
+还有别的固定屏显时，在 `config.json` 里追加：
+
+```json
+{ "watermark_patterns": ["^老师姓名", "^课程代码\\d+"] }
+```
+
+## 页数还是偏多（大量只停 1–2 秒的页）
+
+用 `--min-duration` 合并：
+
+```powershell
+lms2notes transcribe 第02讲.mp4 --min-duration 5 --force
+```
