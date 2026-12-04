@@ -79,9 +79,16 @@ def import_cookies_file(src: Path, dest: Path) -> List[Cookie]:
     return list(cookies)
 
 
-def build_session(cookies: Sequence[Cookie], user_agent: str, timeout: float = 30.0) -> requests.Session:
+def build_session(
+    cookies: Sequence[Cookie],
+    user_agent: str,
+    timeout: float = 30.0,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> requests.Session:
     session = requests.Session()
     session.headers["User-Agent"] = user_agent
+    for name, value in (extra_headers or {}).items():
+        session.headers[str(name)] = str(value)
     for c in cookies:
         with suppress(KeyError, TypeError, ValueError):
             session.cookies.set(

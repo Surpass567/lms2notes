@@ -15,13 +15,31 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .errors import DependencyError
+from .logging_utils import get_logger
+
+log = get_logger("config")
 
 DEFAULT_LMS_BASE = "https://lms.xjtu.edu.cn"
 DEFAULT_RMS_BASE = "https://rms-v5.xjtu.edu.cn"
+#: 思源学堂其它部署。B 站/学校升级后地址会变，探测时依次尝试。
+LMS_BASE_CANDIDATES = (
+    "https://lms.xjtu.edu.cn",
+    "https://lms-new.xjtu.edu.cn",
+)
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0"
 )
+
+#: 默认水印/噪声行正则（命中即从幻灯片文字里剔除）
+DEFAULT_WATERMARKS = [
+    r"^\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?.*\d{1,2}:\d{2}(:\d{2})?$",  # 录制时间戳
+    r"^\d{1,2}:\d{2}(:\d{2})?$",
+    r"^[A-Za-z\u4e00-\u9fa5]{1,8}[-—]?\d{2,4}-[A-Za-z0-9]{0,3}$",     # 教室编号：西二东-301-V
+    r"-\d{3}-[A-Za-z]$",
+    r"(JIAOTONG|Jiaotong).{0,20}(UNIVERSITY|University)",
+    r"^(Lenovo|localboot|offlinepxe|Cache partition|Recovery)$",
+]
 
 _COMMON_FFMPEG = [
     r"D:\soft\packages\ffmpeg-master-latest-win64-gpl-shared\ffmpeg-master-latest-win64-gpl-shared\bin\ffmpeg.exe",
@@ -32,10 +50,58 @@ _COMMON_FFMPEG = [
 
 
 def default_home() -> Path:
+    """默认数据目录（不再在这里决定，实际由 ``resolve_home`` 挑可写目录）。"""
     env = os.environ.get("LMS2NOTES_HOME")
     if env:
         return Path(env).expanduser().resolve()
     return (Path.home() / ".lms2notes").resolve()
+
+
+def home_candidates(explicit: Optional[Path] = None) -> List[Path]:
+    """按优先级列出可用的数据目录。
+
+    显式指定（``--home`` / ``LMS2NOTES_HOME``）时只返回这一个，绝不擅自替换；
+    否则依次尝试：``~/.lms2notes`` → ``%LOCALAPPDATA%\\lms2notes`` → ``./.lms2notes``。
+    """
+    if explicit is not None:
+        return [Path(explicit).expanduser().resolve()]
+    env = os.environ.get("LMS2NOTES_HOME")
+    if env:
+        return [Path(env).expanduser().resolve()]
+    out = [(Path.home() / ".lms2notes").resolve()]
+    local = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
+    if local:
+        out.append((Path(local) / "lms2notes").resolve())
+    out.append((Path.cwd() / ".lms2notes").resolve())
+    return out
+
+
+def _writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".lms2notes-write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def resolve_home(explicit: Optional[Path] = None) -> tuple[Path, List[str]]:
+    """挑一个真正可写的数据目录，返回 ``(目录, 被跳过的目录说明)``。"""
+    from .errors import ConfigError
+
+    skipped: List[str] = []
+    candidates = home_candidates(explicit)
+    for cand in candidates:
+        if _writable(cand):
+            if skipped:
+                log.warning("默认数据目录不可写，已改用：%s", cand)
+            return cand, skipped
+        skipped.append(str(cand))
+    raise ConfigError(
+        "没有任何可写的数据目录，已尝试：\n  " + "\n  ".join(skipped)
+    )
 
 
 def app_dir() -> Path:
@@ -109,6 +175,13 @@ class Settings:
     course_name: str = ""  # 分层布局时用作课程目录名（默认用课程 ID）
     min_stable_frames: int = 2  # 去重要求画面连续稳定 N 帧才算「新一页」
     verify_tracks: bool = True  # 抽帧校验「电脑轨」是不是真的 PPT 画面
+    min_duration: float = 0.0  # 少于该秒数的幻灯片合并到相邻页（0=不合并）
+    watermark_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_WATERMARKS))
+    quiet: bool = False  # 只打 WARNING 及以上
+    # 认证：自定义请求头（新版学堂用 x-session-id 之类，而不是 Cookie）
+    headers: Dict[str, str] = field(default_factory=dict)
+    probe_lms: bool = True  # 多个 LMS 域名间自动探测
+    header_mode: str = "replace"  # replace=只用自定义头；merge=与浏览器 Cookie 同时用
 
     def resolved_fixes_file(self) -> str:
         return self.fixes_file or str(self.home / "fixes.json")
@@ -149,9 +222,37 @@ class Settings:
     def config_file(self) -> Path:
         return self.home / "config.json"
 
+    @property
+    def headers_file(self) -> Path:
+        """自定义请求头（新版学堂用 x-session-id 等，非 Cookie）。"""
+        return self.home / "headers.json"
+
     def ensure_dirs(self) -> None:
-        for p in (self.home, self.work_dir):
-            p.mkdir(parents=True, exist_ok=True)
+        from .errors import ConfigError
+
+        for path in (self.home, self.work_dir):
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise ConfigError(f"无法创建数据目录 {path}：{exc}") from exc
+
+    def inject_ffmpeg_path(self) -> Optional[str]:
+        """把 ffmpeg 所在目录塞进 PATH。
+
+        funasr / torchaudio / imageio 都只看 ``PATH`` 里的 ffmpeg，找不到就打印
+        「ffmpeg is not installed（sudo apt install）」。便携版自带 ffmpeg 却仍被提示，
+        会让用户误以为环境坏了，所以启动时统一注入。
+        """
+        try:
+            ff = self.ffmpeg_path()
+        except DependencyError:
+            return None
+        folder = str(Path(ff).parent)
+        parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+        if folder not in parts:
+            os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", "")
+        os.environ.setdefault("IMAGEIO_FFMPEG_EXE", ff)
+        return ff
 
     # ---- 外部程序 ----
     def ffmpeg_path(self) -> str:
@@ -217,14 +318,24 @@ class Settings:
 
     @classmethod
     def load(cls, home: Optional[Path] = None, overrides: Optional[Dict[str, Any]] = None) -> Settings:
-        base = Settings(home=home) if home else cls()
+        """加载配置。
+
+        ``home`` 为 None 时会**自动挑一个可写目录**（默认目录不可写则回退），
+        显式传入时只用该目录，不可写就报带修复提示的 ConfigError。
+        """
+        explicit = Path(home).expanduser().resolve() if home else None
+        resolved, skipped = resolve_home(explicit)
+        base = cls(home=resolved)
         if base.config_file.exists():
             try:
                 merged = base.to_dict()
                 merged.update(json.loads(base.config_file.read_text(encoding="utf-8")))
                 base = cls.from_dict(merged)
             except (json.JSONDecodeError, OSError):
-                pass
+                log.warning("配置文件损坏，已忽略：%s", base.config_file)
+        base.home = resolved  # 数据目录永远以解析结果为准
+        if skipped:
+            log.info("已跳过不可写的数据目录：%s", ", ".join(skipped))
         if overrides:
             base = cls.from_dict({**base.to_dict(), **overrides})
         base.ensure_dirs()

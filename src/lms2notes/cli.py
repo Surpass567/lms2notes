@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
+from datetime import date as date_cls
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
@@ -24,8 +27,10 @@ from .auth import (
     load_cookies,
     login_via_browser,
     login_with_dedicated_profile,
+    save_cookies,
     summarize,
 )
+from .auth import headers as headers_mod
 from .config import Settings
 from .download import download as download_track
 from .download import lesson_slug, track_filename
@@ -67,12 +72,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-stable-frames", type=int, help="去重要求画面稳定 N 帧才算新页（默认 2）")
     p.add_argument("--no-verify-tracks", action="store_true", help="跳过「抽帧校验是否 PPT 画面」")
     p.add_argument("--crop-hash", action="store_true", help="去重前裁掉上下水印区域（更敏感，实测页数会偏多）")
+    # 接口 / 认证
+    p.add_argument("--lms-base", help="LMS 基地址（新版思源学堂：https://lms-new.xjtu.edu.cn）")
+    p.add_argument("--rms-base", help="RMS 基地址（默认 https://rms-v5.xjtu.edu.cn）")
+    p.add_argument("--header", action="append", default=[], metavar="'Name: Value'",
+                   help="自定义请求头（可重复）。新版学堂用 x-session-id 之类，不走 Cookie")
+    p.add_argument("--headers-file", help="从 JSON 文件加载自定义请求头")
+    p.add_argument("--no-probe-lms", action="store_true", help="不在多个 LMS 域名间自动探测")
+    # 其它
+    p.add_argument("--title", help="输出文件名用的标题（默认用视频文件名）")
+    p.add_argument("--min-duration", type=float, help="停留短于该秒数的幻灯片合并到相邻页（默认 0=不合并）")
+    p.add_argument("--quiet", action="store_true", help="只输出 WARNING 及以上")
+    p.add_argument("--fast-exit", action="store_true",
+                   help="完成即硬退出（绕过第三方库清理，规避 Windows 上『成功却返回 1』）")
+    p.add_argument("--progress-json", action="store_true",
+                   help="进度以 JSON 行输出（便于脚本解析）")
     sub = p.add_subparsers(dest="command", required=True)
 
     # login
     sp = sub.add_parser("login", help="导出/导入登录态")
-    sp.add_argument("--mode", choices=["profile", "copy", "file"], default="profile",
-                    help="profile=专用浏览器配置（推荐，不关你的浏览器）；copy=旧方案（会关浏览器）；file=导入 cookies")
+    sp.add_argument("--mode", choices=["profile", "copy", "file", "curl"], default="profile",
+                    help="profile=专用浏览器配置（推荐）；copy=旧方案；file=导入 cookies；"
+                         "curl=解析「Copy as cURL」文本（新版学堂用这个）")
     sp.add_argument("--browser", default="edge", choices=["edge", "chrome"])
     sp.add_argument("--port", type=int, default=9222)
     sp.add_argument("--url", default="https://lms.xjtu.edu.cn", help="登录窗口打开的地址")
@@ -80,7 +101,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--keep-open", action="store_true", help="导出后不关闭专用浏览器窗口")
     sp.add_argument("--no-kill", action="store_true", help="copy 模式下不要结束已运行的浏览器")
     sp.add_argument("--cookie-file", help="导入已有 cookies（JSON 列表或 Netscape cookies.txt）")
+    sp.add_argument("--curl-file", help="--mode curl：浏览器「Copy as cURL」保存的文本")
     sp.add_argument("--domain", default="xjtu.edu.cn", help="只保留该域名后缀的 Cookie")
+
+    # logout
+    sub.add_parser("logout", help="清除登录态（cookies + 自定义请求头）")
 
     # courses
     sp = sub.add_parser("courses", help="列出「我选的课程」及其课程 ID（不用自己找 URL）")
@@ -95,6 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_selection(sp)
     sp.add_argument("--out", default="downloads", help="输出目录（默认 ./downloads）")
     sp.add_argument("--both", action="store_true", help="两条轨都下（教室画面 + 电脑画面）")
+    sp.add_argument("--list-tracks", action="store_true",
+                    help="只列轨道（数量/大小/label），不下载——避免误下 1GB 才发现选错轨")
 
     # all
     sp = sub.add_parser("all", help="一键：列出 → 下载 → 转写 → 生成对照稿")
@@ -116,6 +143,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("slug", nargs="*", help="要重建的 slug（省略=全部）")
     sp.add_argument("--out", default="notes")
 
+    # outline
+    sp = sub.add_parser("outline", help="从已有的 PPT 对照稿提炼课程提纲（*_提纲.md）")
+    sp.add_argument("paths", nargs="*", help="对照稿文件或目录（省略=当前目录）")
+    sp.add_argument("--out", help="提纲输出目录（默认与原稿同目录）")
+
     # doctor
     sub.add_parser("doctor", help="环境自检")
 
@@ -127,6 +159,10 @@ def build_parser() -> argparse.ArgumentParser:
 def _add_selection(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--only", help="只处理这些序号，如 1,3-5（对应 list 的输出）")
     sp.add_argument("--all", action="store_true", help="处理全部（默认行为）")
+    sp.add_argument("--date", help="只处理该日期的课，如 2026-11-20")
+    sp.add_argument("--from", dest="date_from", help="起始日期（含），如 2026-11-01")
+    sp.add_argument("--to", dest="date_to", help="结束日期（含），如 2026-11-30")
+    sp.add_argument("--match", help="标题包含该关键词的讲次（如「实验」「复习」）")
 
 
 def parse_indices(spec: Optional[str]) -> Optional[List[int]]:
@@ -159,22 +195,64 @@ def make_settings(args: argparse.Namespace) -> Settings:
         "course_name": str(getattr(args, "course_name", "") or ""),
         "verify_tracks": not bool(getattr(args, "no_verify_tracks", False)),
         "crop_hash": bool(getattr(args, "crop_hash", False)),
+        "quiet": bool(getattr(args, "quiet", False)),
     }
     for key, attr in (("chunk_seconds", "chunk_seconds"), ("frame_interval", "frame_interval"),
                       ("dup_threshold", "dup_threshold"), ("device", "device"),
-                      ("min_stable_frames", "min_stable_frames")):
+                      ("min_stable_frames", "min_stable_frames"),
+                      ("min_duration", "min_duration")):
         value = getattr(args, attr, None)
         if value is not None:
             overrides[key] = value
+    for key, attr in (("lms_base", "lms_base"), ("rms_base", "rms_base")):
+        value = getattr(args, attr, None)
+        if value:
+            overrides[key] = str(value)
     home = Path(args.home).expanduser().resolve() if args.home else None
-    return Settings.load(home=home, overrides=overrides)
+    settings = Settings.load(home=home, overrides=overrides)
+
+    # 自定义请求头：命令行 > 文件 > config.json
+    cli_headers = headers_mod.from_cli_args(getattr(args, "header", []) or [])
+    file_headers: Dict[str, str] = {}
+    explicit_file = getattr(args, "headers_file", None)
+    if explicit_file:
+        file_headers = headers_mod.parse_curl(Path(explicit_file).read_text(encoding="utf-8"))
+        if not file_headers:
+            file_headers = headers_mod.load(Path(explicit_file))
+    stored = headers_mod.load(settings.headers_file)
+    merged = headers_mod.merge(stored, file_headers, cli_headers)
+    if merged:
+        settings.headers = merged
+    settings.probe_lms = not bool(getattr(args, "no_probe_lms", False))
+    _configure_logging(settings, verbose=bool(getattr(args, "verbose", False)))
+    settings.inject_ffmpeg_path()
+    return settings
+
+
+def _configure_logging(settings: Settings, verbose: bool = False) -> None:
+    """按 --quiet / --verbose 调日志级别，并压掉第三方进度条噪声。"""
+    level = "DEBUG" if verbose else ("WARNING" if settings.quiet else "INFO")
+    from .logging_utils import set_level
+
+    set_level(level)
+    # tqdm / huggingface / modelscope 的进度条会把 stdout 刷成上万行
+    os.environ.setdefault("TQDM_DISABLE", "1")
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    os.environ.setdefault("MODELSCOPE_LOG_LEVEL", "40")
 
 
 def make_provider(settings: Settings, provider_name: str):
-    cookies = load_cookies(settings.cookies_file)
-    if expired(cookies):
+    cookies = load_cookies(settings.cookies_file) if settings.cookies_file.exists() else []
+    if not cookies and not settings.headers:
+        raise AuthError(
+            "没有可用的登录态：既没有 cookies.json，也没有自定义请求头。\n"
+            "老版学堂用 `lms2notes login`；新版学堂（lms-new）请用 "
+            "`lms2notes login --mode curl --curl-file req.txt`。"
+        )
+    if cookies and expired(cookies):
         log.warning("检测到会话 Cookie 可能已过期，若接口报 401 请重新 login")
-    session = build_session(cookies, settings.user_agent, settings.timeout)
+    session = build_session(cookies, settings.user_agent, settings.timeout, settings.headers)
     cls = get_provider_class(provider_name)
     return cls(session, settings)
 
@@ -182,6 +260,36 @@ def make_provider(settings: Settings, provider_name: str):
 # ---------------------------------------------------------------- 命令
 def cmd_login(args: argparse.Namespace) -> int:
     settings = make_settings(args)
+
+    # --mode curl：解析浏览器「Copy as cURL」文本（新版学堂用 x-session-id 头）
+    if args.mode == "curl" or args.curl_file:
+        if not args.curl_file:
+            log.error("--mode curl 需要同时给 --curl-file（浏览器 Copy as cURL 保存的文本）")
+            return EXIT_USAGE
+        text = Path(args.curl_file).expanduser().read_text(encoding="utf-8", errors="replace")
+        parsed = headers_mod.parse_curl(text)
+        if not parsed:
+            log.error("没从文件里解析到任何请求头。请确认复制的是 cURL 命令（bash 或 cmd 格式）。")
+            return EXIT_USAGE
+        headers_mod.save(settings.headers_file, parsed)
+        url = headers_mod.find_url(text)
+        log.info("已保存 %d 个请求头：%s", len(parsed), headers_mod.important(parsed))
+        log.info("文件：%s", settings.headers_file)
+        if url:
+            base = "/".join(url.split("/")[:3])
+            log.info("请求地址来自：%s", base)
+            if base != settings.lms_base.rstrip("/"):
+                log.warning(
+                    "该 cURL 的域名是 %s，与当前 LMS 基地址 %s 不同；"
+                    "请加 --lms-base %s（或写入 config.json）", base, settings.lms_base, base,
+                )
+        cookies = headers_mod.parse_cookie_string(text)
+        if cookies:
+            save_cookies(cookies, settings.cookies_file)
+            log.info("同时从 cURL 里提取到 %d 条 Cookie 并保存", len(cookies))
+        log.info("验证：lms2notes %s list", f"--lms-base {base}" if url else "")
+        return EXIT_OK
+
     if args.mode == "file" or args.cookie_file:
         if not args.cookie_file:
             log.error("--mode file 需要同时给 --cookie-file cookies.txt")
@@ -212,6 +320,20 @@ def cmd_login(args: argparse.Namespace) -> int:
         )
     log.info("登录态已保存：%s", summarize(cookies))
     log.info("文件：%s", settings.cookies_file)
+    return EXIT_OK
+
+
+def cmd_logout(args: argparse.Namespace) -> int:
+    settings = make_settings(args)
+    removed = []
+    for path in (settings.cookies_file, settings.headers_file):
+        if path.exists():
+            path.unlink()
+            removed.append(path.name)
+    if removed:
+        log.info("已清除：%s", ", ".join(removed))
+    else:
+        log.info("没有需要清除的登录态")
     return EXIT_OK
 
 
@@ -308,10 +430,107 @@ def _select(lessons: Sequence[Lesson], only: Optional[str]) -> List[Lesson]:
     return chosen
 
 
+_DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+
+
+def _lesson_date(lesson: Lesson) -> Optional[date_cls]:
+    """从 start_time 或标题里抠出日期（标题形如 ``… 2026-11-20 10:10:00-11:00:00``）。"""
+    for text in (lesson.start_time or "", lesson.title or ""):
+        match = _DATE_RE.search(text)
+        if match:
+            try:
+                return date_cls(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+            except ValueError:
+                continue
+    return None
+
+
+def _parse_day(value: Optional[str]) -> Optional[date_cls]:
+    if not value:
+        return None
+    match = _DATE_RE.search(value)
+    if not match:
+        raise ValueError(f"日期格式应为 YYYY-MM-DD：{value}")
+    return date_cls(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def _select_by_filters(
+    lessons: Sequence[Lesson],
+    *,
+    date: Optional[date_cls] = None,
+    date_from: Optional[date_cls] = None,
+    date_to: Optional[date_cls] = None,
+    match: Optional[str] = None,
+) -> List[Lesson]:
+    """按日期/关键词筛选讲次，避免用户数 ``[35]``、``[36]``。
+
+    日期既接受 ``datetime.date``，也接受 ``2026-11-20`` 字符串（内部解析）。
+    """
+    date = _parse_day(date) if isinstance(date, str) else date
+    date_from = _parse_day(date_from) if isinstance(date_from, str) else date_from
+    date_to = _parse_day(date_to) if isinstance(date_to, str) else date_to
+    out = list(lessons)
+    if date is not None:
+        out = [x for x in out if _lesson_date(x) == date]
+    if date_from is not None:
+        out = [x for x in out if (_lesson_date(x) or date_cls.min) >= date_from]
+    if date_to is not None:
+        out = [x for x in out if (_lesson_date(x) or date_cls.max) <= date_to]
+    if match:
+        needle = match.lower()
+        out = [x for x in out if needle in (x.title or "").lower()]
+    return out
+
+
+def _apply_filters(
+    lessons: Sequence[Lesson],
+    args: argparse.Namespace,
+    *,
+    date_alias: str = "date",
+) -> List[Lesson]:
+    """把 --date/--from/--to/--match 应用到讲次列表，并打日志说明筛掉了多少。"""
+    try:
+        filtered = _select_by_filters(
+            lessons,
+            date=_parse_day(getattr(args, date_alias, None)),
+            date_from=_parse_day(getattr(args, "date_from", None)),
+            date_to=_parse_day(getattr(args, "date_to", None)),
+            match=getattr(args, "match", None),
+        )
+    except ValueError as exc:
+        log.error("%s", exc)
+        return []
+    if len(filtered) != len(lessons):
+        log.info("按日期/关键词筛选：%d → %d 讲", len(lessons), len(filtered))
+    if not filtered:
+        log.warning("没有符合条件的讲次（用 list 看看标题里的日期？）")
+    return filtered
+
+
+def _pick_lessons(
+    lessons: Sequence[Lesson], args: argparse.Namespace, *, date_alias: str = "date"
+) -> List[Lesson]:
+    """先按 --only，再按日期/关键词过滤。"""
+    return _apply_filters(_select(lessons, getattr(args, "only", None)), args,
+                          date_alias=date_alias)
+
+
 def cmd_download(args: argparse.Namespace) -> int:
     settings = make_settings(args)
     provider = make_provider(settings, args.provider)
-    lessons = _select(provider.list_lessons(), args.only)
+    lessons = _pick_lessons(provider.list_lessons(), args)
+
+    # 预检：只列轨道，不下载（避免下了 1GB 才发现选错轨）
+    if getattr(args, "list_tracks", False):
+        for lesson in lessons:
+            tracks = provider.resolve(lesson)
+            print(f"[{lesson.index:02d}] {lesson.title}")
+            for track in tracks:
+                screen = pick_screen_tracks([track])[0] is track
+                role = "电脑画面(PPT)" if screen else "教室画面"
+                print(f"     - {role:<12} {track.size_gb:5.2f} GB  label={track.label:<10} {track.filename[:50]}")
+        return EXIT_OK
+
     out = Path(args.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     printer = ProgressPrinter()
@@ -328,12 +547,40 @@ def cmd_download(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_outline(args: argparse.Namespace) -> int:
+    """从已有的 PPT 对照稿提炼提纲（不需要重新转写/OCR）。"""
+    from .outline import outline_for
+
+    out_dir = Path(args.out).expanduser().resolve() if args.out else None
+    targets: List[Path] = []
+    for raw in (args.paths or ["."]):
+        path = Path(raw).expanduser().resolve()
+        if path.is_dir():
+            targets.extend(sorted(path.rglob("*_PPT对照.md")))
+        elif path.is_file():
+            targets.append(path)
+        else:
+            log.warning("找不到：%s", path)
+    if not targets:
+        log.error("没有找到 *_PPT对照.md；先用 transcribe/all 生成对照稿，或用 outline <文件> 指定。")
+        return EXIT_ERR
+    for md in targets:
+        try:
+            target = outline_for(md, out_dir)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("解析失败 %s（%s），跳过", md.name, type(exc).__name__)
+            continue
+        print(f"  {md.name} → {target.name}")
+    print(f"\n共生成 {len(targets)} 份提纲")
+    return EXIT_OK
+
+
 def cmd_all(args: argparse.Namespace) -> int:
     from .pipeline import Pipeline  # 延迟导入：避免无 ASR 依赖时也被拖累
 
     settings = make_settings(args)
     provider = make_provider(settings, args.provider)
-    lessons = _select(provider.list_lessons(), args.only)
+    lessons = _pick_lessons(provider.list_lessons(), args)
     out = Path(args.out).expanduser().resolve()
     video_dir = Path(args.video_dir).expanduser().resolve() if args.video_dir else settings.home / "videos"
     video_dir.mkdir(parents=True, exist_ok=True)
@@ -408,12 +655,14 @@ def cmd_transcribe(args: argparse.Namespace) -> int:
         if not video.exists():
             log.error("找不到文件：%s", video)
             continue
-        print(f"\n=== {video.name}")
+        title = getattr(args, "title", None) or video.stem
+        print(f"\n=== {title}")
         lesson_out = layout.resolve_out_dir(
-            out, settings.layout, course=course_label, index=i, slug=video.stem, title=video.stem,
+            out, settings.layout, course=course_label, index=i,
+            slug=title, title=title,
         )
-        arts = pipeline.process_video(video, video.stem, out_dir=lesson_out, force=args.force)
-        done.append({"index": i, "title": video.stem, "aligned": str(arts.aligned_md),
+        arts = pipeline.process_video(video, title, out_dir=lesson_out, force=args.force)
+        done.append({"index": i, "title": title, "aligned": str(arts.aligned_md),
                      "transcript": str(arts.transcript_md), "slides": arts.slides,
                      "sentences": arts.sentences})
         print("   " + arts.summary())
@@ -470,7 +719,8 @@ def _init_console() -> None:
         pass
 
 
-def cmd_doctor(_args: argparse.Namespace) -> int:
+def cmd_doctor(args: argparse.Namespace) -> int:
+    settings = make_settings(args)
     print(f"lms2notes {__version__}")
     frozen = getattr(sys, "frozen", False)
     print(f"Python {sys.version.split()[0]}  ({sys.platform})  运行模式："
@@ -487,20 +737,18 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         mod = __import__(name)
         return str(getattr(mod, attr, "已安装"))
 
-    check("ffmpeg", lambda: Settings.load().ffmpeg_path())
+    check("ffmpeg", lambda: settings.ffmpeg_path())
     check("requests", lambda: __import__("requests").__version__)
     check("websocket-client（浏览器登录）", lambda: mod_version("websocket"))
     check("funasr（语音转写）", lambda: mod_version("funasr"))
     check("rapidocr（PPT 识别）", lambda: mod_version("rapidocr_onnxruntime"))
     check("opencv（帧去重）", lambda: __import__("cv2").__version__)
     try:
-        settings = Settings.load()
         cookies = load_cookies(settings.cookies_file)
         print(f"  [OK]   登录态: {summarize(cookies)}")
     except Lms2NotesError as exc:
         print(f"  [MISS] 登录态: {exc}")
     try:
-        settings = Settings.load()
         print(f"  [INFO] 数据目录: {settings.home}")
         print(f"  [INFO] 模型目录: {settings.resolved_models_dir()}")
         print(f"  [INFO] 转写设备: {settings.resolved_device()}")
@@ -521,8 +769,8 @@ def cmd_gui(_args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- 入口
 HANDLERS = {
-    "login": cmd_login, "list": cmd_list, "courses": cmd_courses, "download": cmd_download,
-    "all": cmd_all, "transcribe": cmd_transcribe, "align": cmd_align, "doctor": cmd_doctor,
+    "login": cmd_login, "logout": cmd_logout, "list": cmd_list, "courses": cmd_courses, "download": cmd_download,
+    "all": cmd_all, "transcribe": cmd_transcribe, "align": cmd_align, "outline": cmd_outline, "doctor": cmd_doctor,
     "gui": cmd_gui,
 }
 
@@ -533,7 +781,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command != "gui":
         setup_logging(verbose=args.verbose)
     try:
-        return int(HANDLERS[args.command](args) or EXIT_OK)
+        code = int(HANDLERS[args.command](args) or EXIT_OK)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if getattr(args, "fast_exit", False):
+            # torch/funasr 在 Windows 上退出时偶发崩溃会把退出码变成 1；
+            # 明确要求时跳过清理阶段，保证「成功就是 0」。
+            os._exit(code)
+        return code
     except AuthError as exc:
         log.error("%s", exc)
         return EXIT_AUTH

@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from ..config import Settings
+from ..config import LMS_BASE_CANDIDATES, Settings
 from ..errors import AuthError, ProviderError
 from ..logging_utils import get_logger
 from ..models import Lesson, Track
@@ -149,12 +149,43 @@ class XjtuProvider(Provider):
             raise ProviderError(f"响应不是 JSON：{url}") from exc
 
     # -- Provider 接口 --
+    def _base_candidates(self) -> List[str]:
+        """当前 LMS 基地址 + 其它已知部署（去重、保持顺序）。"""
+        bases = [self.settings.lms_base.rstrip("/")]
+        if getattr(self.settings, "probe_lms", True):
+            for extra in LMS_BASE_CANDIDATES:
+                if extra.rstrip("/") not in bases:
+                    bases.append(extra.rstrip("/"))
+        return bases
+
     def list_lessons(self) -> List[Lesson]:
         if not self.settings.course_id:
             raise ProviderError("缺少课程 ID：请用 --course <id> 指定（课程页 URL 里的数字）。")
-        url = f"{self.settings.lms_base}/api/courses/{self.settings.course_id}/activities"
-        payload = self._get(url, params={"sub_course_id": 0},
-                            headers={"Accept": "application/json, text/plain, */*"})
+        path = f"/api/courses/{self.settings.course_id}/activities"
+        payload: Optional[Dict[str, Any]] = None
+        last_error: Optional[Exception] = None
+        for base in self._base_candidates():
+            try:
+                payload = self._get(base + path, params={"sub_course_id": 0},
+                                    headers={"Accept": "application/json, text/plain, */*"})
+            except AuthError:
+                raise  # 域名对、认证错：换域名没用
+            except ProviderError as exc:
+                last_error = exc
+                log.info("接口在 %s 不可用（%s），尝试下一个域名…", base, str(exc)[:60])
+                continue
+            if base != self.settings.lms_base.rstrip("/"):
+                log.warning("已自动切换到 %s（原配置为 %s）。建议写入 config.json 或 --lms-base 固定。",
+                            base, self.settings.lms_base)
+                self.settings.lms_base = base
+            break
+        if payload is None:
+            hint = ""
+            if last_error is not None:
+                hint = f"\n最后一次错误：{last_error}"
+            raise ProviderError(
+                "所有已知 LMS 域名都不可用。请确认校园网/VPN，或用 --lms-base 指定你学校实际的地址。" + hint
+            )
         if "activities" not in payload and "data" not in payload:
             raise AuthError("接口没有返回活动清单（登录态可能失效）。")
         lessons = parse_activities(payload)

@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
 
@@ -88,19 +90,47 @@ def extract_frames(
     *,
     interval: Optional[float] = None,
     scale: Optional[int] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
 ) -> List[Path]:
-    """固定间隔抽帧，返回按时间排序的图片路径。"""
+    """固定间隔抽帧，返回按时间排序的图片路径。
+
+    抽帧阶段可能持续几分钟，所以起一个轻量线程轮询已写出的帧数，
+    按「已写 / 预期」报告进度（预期 = 时长 / 间隔），避免界面像卡死。
+    """
     step = float(interval or settings.frame_interval)
     width = int(scale or settings.frame_scale)
     outdir.mkdir(parents=True, exist_ok=True)
     for old in outdir.glob("f_*.jpg"):
         old.unlink(missing_ok=True)
-    r = _run([
-        settings.ffmpeg_path(), "-y", "-i", video,
-        "-vf", f"fps=1/{step},scale={width}:-2",
-        outdir / "f_%06d.jpg",
-    ])
+
+    duration = probe_duration(video, settings)
+    expected = int(duration / step) if duration else 0
+    stop = threading.Event()
+
+    def watch() -> None:
+        while not stop.is_set():
+            done = len(list(outdir.glob("f_*.jpg")))
+            if progress:
+                total = expected or done
+                progress(min(done, total), total)
+            if expected and done >= expected:
+                break
+            time.sleep(0.5)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    if progress:
+        watcher.start()
+    try:
+        r = _run([
+            settings.ffmpeg_path(), "-y", "-i", video,
+            "-vf", f"fps=1/{step},scale={width}:-2",
+            outdir / "f_%06d.jpg",
+        ])
+    finally:
+        stop.set()
     frames = sorted(outdir.glob("f_*.jpg"))
+    if progress:
+        progress(len(frames), len(frames))
     if not frames:
         raise MediaError(f"抽帧失败：{(r.stderr or '')[-400:]}")
     log.info("抽帧：%d 张（每 %.1f 秒一张）", len(frames), step)

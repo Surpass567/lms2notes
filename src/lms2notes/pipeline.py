@@ -13,7 +13,13 @@ from typing import Callable, Dict, List, Optional
 
 from . import media
 from . import ocr as ocr_mod
-from .align import assign_sentences, build_slides, coverage, sentences_from_chunks
+from .align import (
+    assign_sentences,
+    build_slides,
+    coverage,
+    merge_short_slides,
+    sentences_from_chunks,
+)
 from .config import Settings
 from .download import download, track_filename
 from .errors import Cancelled
@@ -196,6 +202,16 @@ class Pipeline:
         if self.settings.export_slides:
             count = self._export_slides(work, out_dir)
             self._emit("导出幻灯片图片", 1.0, f"{count} 张")
+        # 4d) 合并停留过短的碎片页（老师切浏览器又切回来产生的那种）
+        if self.settings.min_duration > 0 and slides:
+            end = media.probe_duration(video, self.settings) or (
+                slides[-1].start + self.settings.min_duration)
+            before = len(slides)
+            slides = merge_short_slides(
+                slides, min_duration=self.settings.min_duration, video_end=float(end), log=log,
+            )
+            if len(slides) != before:
+                self._emit("合并碎片页", 1.0, f"{before} → {len(slides)} 页")
         arts.slides = len(slides)
 
         # 5) 对齐 + 渲染
@@ -261,7 +277,10 @@ class Pipeline:
             if self.settings.export_slides:
                 frames = []
         else:
-            frames = media.extract_frames(video, frames_dir, self.settings)
+            frames = media.extract_frames(
+                video, frames_dir, self.settings,
+                progress=lambda d, t: self._emit("抽帧", (d / t) if t else None, f"{d}/{t} 帧"),
+            )
             self._emit("帧去重", 0.0, f"{len(frames)} 帧")
             keep = media.dedupe_frames(
                 frames, self.settings.dup_threshold,
@@ -289,10 +308,13 @@ class Pipeline:
             if not self.settings.keep_frames:
                 shutil.rmtree(frames_dir, ignore_errors=True)
 
-        return build_slides(
+        slides = build_slides(
             ocr_results, keep, self.settings.frame_interval,
-            clean=ocr_mod.clean_slide_lines, is_slide=ocr_mod.is_slide_text,
+            clean=lambda lines: ocr_mod.clean_slide_lines(
+                lines, extra_patterns=self.settings.watermark_patterns),
+            is_slide=ocr_mod.is_slide_text,
         )
+        return slides
 
 
 # ---------------------------------------------------------------- 小工具

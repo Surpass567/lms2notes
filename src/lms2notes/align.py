@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .models import Sentence, Slide, SlideSegment
@@ -98,6 +99,53 @@ def sentences_from_chunks(
             out.append(Sentence(start=round(start, 2), end=round(start + step, 2), text=piece))
     out.sort(key=lambda s: s.start)
     return out
+
+
+def merge_short_slides(
+    slides: Sequence[Slide],
+    *,
+    min_duration: float,
+    video_end: float,
+    log: Optional[object] = None,
+) -> List[Slide]:
+    """把停留时间过短的页合并到相邻页。
+
+    老师切到浏览器再切回来，会留下只停 1–2 秒的碎片页；这类页对复习没价值，
+    反而把「PPT 对照」切得七零八落。少于 ``min_duration`` 秒的页会被并进**上一页**
+    （第一页则并在下一页），文字去重后保留。
+    """
+    if min_duration <= 0 or len(slides) <= 1:
+        return list(slides)
+
+    items = list(slides)
+    dropped = 0
+    changed = True
+    while changed and len(items) > 1:
+        changed = False
+        for i, slide in enumerate(items):
+            end = items[i + 1].start if i + 1 < len(items) else video_end
+            if end - slide.start >= min_duration:
+                continue
+            if i > 0:
+                prev = items[i - 1]
+                extra = [line for line in slide.lines if line not in prev.lines]
+                prev.lines = [*prev.lines, *extra]
+            else:
+                nxt = items[1]
+                extra = [line for line in slide.lines if line not in nxt.lines]
+                nxt.lines = [*extra, *nxt.lines]
+            items.pop(i)
+            dropped += 1
+            changed = True
+            break
+
+    for i, slide in enumerate(items, 1):
+        slide.index = i
+    if dropped and log is not None:
+        with suppress(Exception):
+            log.info("合并了 %d 个停留不足 %.0f 秒的碎片页，剩 %d 页",
+                     dropped, min_duration, len(items))
+    return items
 
 
 def build_slides(

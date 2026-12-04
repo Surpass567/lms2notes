@@ -19,6 +19,15 @@ class DependencyError(Lms2NotesError):
     hint = "缺少依赖时请参考 README「安装」一节：pip install -e '.[all]'"
 
 
+class ConfigError(Lms2NotesError):
+    """数据目录不可写、配置项非法等。"""
+
+    hint = (
+        "用 --home 指定一个可写目录，或设置环境变量：\n"
+        "  set LMS2NOTES_HOME=D:\\lms2notes"
+    )
+
+
 class AuthError(Lms2NotesError):
     """登录态缺失/过期。"""
 

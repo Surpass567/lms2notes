@@ -127,7 +127,10 @@ notes/
 | `lms2notes --course ID all --new-only` | 只处理还没有输出的讲次（增量更新） |
 | `lms2notes transcribe 视频.mp4 …` | **自己手动下载的视频**也能处理，不需要登录 |
 | `lms2notes align` | 只重建 Markdown（复用缓存，不重跑转写/OCR） |
-| `lms2notes doctor` | 环境自检（ffmpeg / 依赖 / 登录态 / 设备） |
+| `lms2notes outline [目录]` | 从已有对照稿提炼**课程提纲**（`*_提纲.md`），不用重跑转写 |
+| `lms2notes --course ID download --list-tracks` | 只列轨道（数量/大小/label），先确认再下载 |
+| `lms2notes logout` | 清除登录态（cookies + 自定义请求头） |
+| `lms2notes doctor` | 环境自检（ffmpeg / 依赖 / 登录态 / 设备 / 目录） |
 | `lms2notes gui` | 打开图形界面（等价于 `lms2notes-gui`） |
 
 **处理精度相关参数**（全局，放在子命令前）：
@@ -145,6 +148,15 @@ notes/
 | `--min-stable-frames` | `2` | 去抖：新画面只闪 1 帧就回到原画面时丢弃（2 = 需停留 ≥2 帧） |
 | `--crop-hash` | 关 | 去重前裁掉上下水印区域（更敏感；实测页数偏多，默认关闭） |
 | `--no-verify-tracks` | 关（即默认校验） | 跳过“抽帧确认这条轨真是 PPT 画面” |
+| `--lms-base` / `--rms-base` | 见配置 | 换部署；新版思源学堂用 `--lms-base https://lms-new.xjtu.edu.cn` |
+| `--header "Name: Value"` | 无 | 自定义请求头（可重复）；新版学堂用 `x-session-id` |
+| `--title` | 视频文件名 | 输出文件名用的标题 |
+| `--date` / `--from` / `--to` / `--match` | 无 | 按日期或关键词选讲次，不用自己数 `[35]` |
+| `--min-duration` | `0` | 停留短于该秒数的碎片页合并到相邻页 |
+| `--quiet` / `--progress-json` | 关 | 只留告警 / 结构化进度（脚本解析用） |
+| `--fast-exit` | 关 | 硬退出，规避 Windows 上「成功却返回 1」 |
+
+配置字段、数据结构与性能预期见 [`docs/configuration.md`](docs/configuration.md)。
 
 ## 图形界面
 
@@ -199,9 +211,11 @@ class MySchoolProvider(Provider):
 
 ## 合规与免责
 
-- 本工具**只读取你有权访问的课程回放**，请用于**个人复习**，不要二次传播课程音视频；
-- 登录态只保存在本机 `~/.lms2notes/cookies.json`，**不要提交到任何仓库**；
+- 本工具**只读取你有权访问的课程回放**，请用于**个人复习**，不要二次传播课程音视频或转写文本；
+- 登录态只保存在本机 `~/.lms2notes/`，Windows 上用 **DPAPI 加密**（绑定当前用户与机器），
+  **不要提交到任何仓库、也不要发给别人**；
 - 转写/OCR 结果由机器生成，**可能出错**，正式引用请以原课为准；
+- MIT 许可证只覆盖代码，不覆盖课程内容版权；请自行确认使用范围；
 - 与学校、学院、任课教师无关，非官方工具。
 
 ## 开发
@@ -209,10 +223,10 @@ class MySchoolProvider(Provider):
 ```bash
 pip install -e ".[dev]"
 ruff check .          # 静态检查
-pytest -q             # 单元测试（54 个，全部纯离线）
+pytest -q             # 单元测试（118 个，全部纯离线）
 ```
 
-CI：GitHub Actions 跑 Python 3.9–3.12 × (ruff + pytest)；打 tag 时自动构建 sdist/wheel 并发 Release。
+CI：GitHub Actions 跑 Python 3.9–3.13 × (ruff + pytest)；打 tag 时自动构建 sdist/wheel 并发 Release。
 
 ## 致谢
 

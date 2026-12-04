@@ -7,8 +7,74 @@
 
 ### 计划中
 - OCR 版面分析（标题/正文/页脚分离，公式页保留原图）
-- 多讲并发处理（`jobs` 仍是保留配置项）
+- 多讲并发处理（`--jobs`）
 - 输出 Word/PDF
+
+## [0.1.4] - 2026-12-04
+
+**按真实使用评审逐条修复**（一位同学用「人工智能」两节 50 分钟回放完整跑通后写下的 12 条问题 +
+7 条增强建议）。核心结论：不是设计错，而是「假设了唯一的环境」——唯一域名、唯一认证方式、唯一可写目录。
+这一版把这三种假设全部放松。
+
+### 修复（P0，会让人直接卡住）
+
+- **`doctor` 忽略 `--home`**：`cmd_doctor` 之前写死 `Settings.load()`，现在走统一的
+  `make_settings(args)`，`--home` 对所有子命令都生效。
+- **数据目录不可写时不再裸崩**：`ensure_dirs()` 失败改为
+  `~/.lms2notes` → `%LOCALAPPDATA%\lms2notes` → `./.lms2notes` **自动回退**；
+  显式 `--home`/`LMS2NOTES_HOME` 不可写时抛 `ConfigError`，并给出可复制的修复命令；
+  `doctor` 会打印实际使用的目录与被跳过的目录。
+- **支持自定义请求头认证**（新版思源学堂 `lms-new` 用 `x-session-id`，不再用 Cookie）：
+  - `lms2notes login --mode curl --curl-file req.txt`：直接解析浏览器「Copy as cURL」文本
+    （bash / cmd / PowerShell 三种格式，也接受纯 `Header: value` 列表），
+    保存到 `headers.json`（DPAPI 加密），顺带提取 `-b` 里的 Cookie；
+  - 全局 `--header "Name: Value"`（可重复）与 `--headers-file`；
+  - `make_provider()` 现在允许「只有请求头、没有 Cookie」，并给出该用哪种 login 的提示。
+
+### 修复（P1）
+
+- **LMS 基地址可配置 + 自动探测**：新增 `--lms-base` / `--rms-base`；
+  `probe_lms=true` 时若首选域名拿不到 activities（连接失败/404/非 JSON），
+  自动尝试 `lms-new.xjtu.edu.cn` 并 `WARNING` 提示"建议固定配置"；401 不会乱换域名。
+- **退出码**：`main()` 结束后 flush 并返回明确退出码；新增 `--fast-exit`
+  绕过 torch/funasr 在 Windows 上的退出清理（偶发把 0 变成 1）。
+  退出码表已写进 `docs/configuration.md`（0/1/2/3/4）。
+
+### 修复（P2）
+
+- **第三方进度条噪声**：启动时设置 `TQDM_DISABLE` / `HF_HUB_DISABLE_PROGRESS_BARS` /
+  `MODELSCOPE_LOG_LEVEL`，单次日志从 150 KB 级别降回可读；新增 `--quiet`。
+- **进度粒度 + ETA**：抽帧改为轮询已写帧数并按「已写/预期」报告；所有阶段按已用时间估算
+  `ETA`；`--progress-json` 输出 `{"stage","ratio","info"}` 供脚本解析。
+- **ffmpeg 目录注入 PATH**：便携版自带 ffmpeg 却仍被 funasr 提示
+  「ffmpeg is not installed（sudo apt install）」的问题一并消掉（`IMAGEIO_FFMPEG_EXE` 也设了）。
+
+### 修复（P3）
+
+- **输出文件名语义化**：新增 `--title`；`transcribe` 用它命名产物并参与布局路径。
+- **按日期/关键词选讲**：`--date 2026-11-20`、`--from/--to`、`--match 关键词`，
+  不必再数 `[35][36]`。
+- **水印过滤可配置**：`watermark_patterns`（内置日期时间、教室编号、校名、开机项等 6 条正则），
+  `clean_slide_lines` 支持追加；无效正则自动跳过不至于整节课失败。
+- **碎片页合并**：`--min-duration 5` 把停留不足 5 秒的页并进相邻页（第一页则并入下一页）。
+
+### 新增
+
+- **`lms2notes outline`**（高价值）：从已有 `*_PPT对照.md` 提炼
+  `*_提纲.md`——按标题去重、连续同标题合并、输出「章节 / 页码 / 起始时间」表格 + 详细要点。
+  不需要重跑转写与 OCR。
+- **`lms2notes download --list-tracks`**：下载前先列轨道数量/大小/label，避免误下 1 GB。
+- **`lms2notes logout`**：清除 cookies 与自定义请求头。
+- `docs/configuration.md`：配置字段全表、中间产物数据结构、**性能预期**（50 分钟课各阶段耗时）、退出码表。
+- README 增加合规声明（只下载本人有权访问的回放、MIT 不覆盖内容版权）。
+
+### 测试
+
+- 新增 25 个用例（cURL/请求头解析三种格式、DPAPI 保存、目录回退与不可写报错、
+  PATH 注入、去抖/合并短页、日期与关键词选讲、提纲解析与渲染、JSON 进度），共 **118** 个离线单测。
+- 端到端实测：合成「3 页幻灯片 + 真实讲解音频」视频 → 产出 3 页对照稿；
+  **屏显水印（时间戳 + 教室编号）确认被过滤**；`outline` 生成 3 章提纲；
+  退出码 0。
 
 ## [0.1.3] - 2026-12-01
 

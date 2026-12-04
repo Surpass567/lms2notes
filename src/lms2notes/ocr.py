@@ -45,14 +45,26 @@ def is_slide_text(lines: Sequence[str], min_hits: int = 2) -> bool:
     return hits < min_hits
 
 
-def clean_slide_lines(lines: Sequence[str]) -> List[str]:
-    """剔除叠加时间戳/水印等噪声行。"""
+def clean_slide_lines(lines: Sequence[str], extra_patterns: Optional[Sequence[str]] = None) -> List[str]:
+    """剔除叠加时间戳/水印等噪声行。
+
+    ``extra_patterns`` 来自配置（``Settings.watermark_patterns``），
+    用户可以按自己学校的屏显特征追加正则，不必改代码。
+    """
+    compiled = list(SLIDE_JUNK_PATTERNS)
+    for pattern in extra_patterns or ():
+        try:
+            re.compile(pattern)
+        except re.error:  # 配置里写错的正则直接跳过，不要让整节课失败
+            continue
+        compiled.append(pattern)
+
     out: List[str] = []
     for raw in lines or []:
         text = (raw or "").strip()
         if not text:
             continue
-        if any(re.match(p, text) for p in SLIDE_JUNK_PATTERNS):
+        if any(re.match(p, text) for p in compiled):
             continue
         digits = sum(1 for ch in text if ch.isdigit())
         if len(text) >= 4 and digits / len(text) > 0.8:
