@@ -176,7 +176,7 @@ def main() -> int:
     slim = ROOT / "packaging" / "slim_portable.py"
     if slim.exists() and not args.no_slim:
         print("[..] 瘦身中（删头文件/测试/缓存）")
-        subprocess.run([str(PY), str(slim), str(out)], check=False)
+        subprocess.run([sys.executable, str(slim), str(out)], check=False)
         sp_dir = out / "runtime" / "python" / "Lib" / "site-packages"
         for name in ("numba", "llvmlite", "sklearn", "sympy"):
             target = sp_dir / name
